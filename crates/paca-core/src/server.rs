@@ -1,0 +1,259 @@
+//! Connection handling (ADR §8, steps 1–3): accept → HTTP/1.1 → site by Host.
+
+use crate::app::App;
+use crate::body::{Body, ResponseBody};
+use crate::config::{self, Settings};
+use crate::context::{RequestInfo, request_host};
+use crate::dispatch::{Site, respond};
+use crate::error::{Error, Result};
+use crate::response::Response;
+use http::StatusCode;
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::net::TcpListener;
+
+/// The HTTP server: listener, limits and mounted apps.
+///
+/// One mounted app answers every host. With several, each answers only its
+/// own host (exact, case-insensitive, port ignored) and others get 421.
+pub struct Server {
+    listen: Option<SocketAddr>,
+    settings: Settings,
+    sites: Vec<(String, Arc<dyn Site>)>,
+    errors: Vec<String>,
+}
+
+impl Server {
+    /// A server listening on `addr` (`"127.0.0.1:8080"`) with default limits.
+    pub fn bind(addr: &str) -> Self {
+        let mut server = Self::empty();
+        match config::parse_listen(addr) {
+            Ok(listen) => server.listen = Some(listen),
+            Err(error) => server.errors.push(error.message().to_owned()),
+        }
+        server
+    }
+
+    /// A server configured by a `paca.toml` file.
+    pub fn from_config(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            Error::internal(format!("cannot read {}", path.display())).with_source(e)
+        })?;
+        Self::from_toml(&text)
+    }
+
+    /// A server configured by `paca.toml` text.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        let (listen, settings) = config::parse(text)?;
+        Ok(Self {
+            listen: Some(listen),
+            settings,
+            ..Self::empty()
+        })
+    }
+
+    fn empty() -> Self {
+        Self {
+            listen: None,
+            settings: Settings::default(),
+            sites: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    /// Largest request body [`crate::Context::body_bytes`] accepts (default 1 MiB).
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.settings.body_limit = bytes;
+        self
+    }
+
+    /// Serves `app` for `host`. Route errors stop the server at start-up.
+    pub fn mount<S: Send + Sync + 'static>(mut self, host: &str, app: App<S>) -> Self {
+        let host = host.to_ascii_lowercase();
+        if self.sites.iter().any(|(h, _)| *h == host) {
+            self.errors.push(format!("host {host:?} is mounted twice"));
+            return self;
+        }
+        match app.into_site() {
+            Ok(site) => self.sites.push((host, site)),
+            Err(errors) => self
+                .errors
+                .extend(errors.into_iter().map(|e| format!("app for {host:?}: {e}"))),
+        }
+        self
+    }
+
+    /// Starts a multi-thread Tokio runtime and serves until Ctrl+C or SIGTERM.
+    pub fn run(self) -> Result<()> {
+        self.check()?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| Error::internal("cannot start the Tokio runtime").with_source(e))?;
+        runtime.block_on(self.run_async())
+    }
+
+    /// Like [`Server::run`], inside a runtime you manage.
+    pub async fn run_async(self) -> Result<()> {
+        self.check()?;
+        let addr = self.listen.expect("checked");
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| Error::internal(format!("cannot listen on {addr}")).with_source(e))?;
+        tracing::info!(%addr, "Paca Engine listening");
+        self.serve(listener, shutdown_signal()).await
+    }
+
+    /// Serves on an existing listener until `shutdown` completes, then stops
+    /// accepting and drains open requests for up to the grace period.
+    pub async fn serve(
+        self,
+        listener: TcpListener,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()> {
+        if !self.errors.is_empty() || self.sites.is_empty() {
+            self.check()?;
+        }
+        let settings = self.settings;
+        let shared = Arc::new(Shared {
+            single: self.sites.len() == 1,
+            sites: self.sites,
+            settings,
+            next_id: AtomicU64::new(1),
+        });
+        let mut builder = http1::Builder::new();
+        builder
+            .keep_alive(true)
+            .timer(TokioTimer::new())
+            .header_read_timeout(settings.header_read_timeout);
+        let graceful = GracefulShutdown::new();
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (stream, peer) = match accepted {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            // EMFILE and friends: back off instead of spinning.
+                            tracing::warn!(%error, "accept failed");
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                            continue;
+                        }
+                    };
+                    let _ = stream.set_nodelay(true);
+                    let shared = shared.clone();
+                    let service = service_fn(move |request: http::Request<Incoming>| {
+                        let shared = shared.clone();
+                        async move { Ok::<_, Infallible>(shared.handle(request, peer).await) }
+                    });
+                    let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
+                    tokio::spawn(async move {
+                        if let Err(error) = connection.await {
+                            tracing::debug!(%error, %peer, "connection ended with an error");
+                        }
+                    });
+                }
+                () = &mut shutdown => break,
+            }
+        }
+        drop(listener);
+        tokio::select! {
+            () = graceful.shutdown() => {}
+            () = tokio::time::sleep(settings.graceful_shutdown) => {
+                tracing::warn!("grace period over; closing remaining connections");
+            }
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<()> {
+        let mut errors = self.errors.clone();
+        if self.sites.is_empty() {
+            errors.push("no app is mounted".to_owned());
+        }
+        if self.listen.is_none() && errors.is_empty() {
+            errors.push("no listen address".to_owned());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::internal(format!(
+                "server not started:\n  - {}",
+                errors.join("\n  - ")
+            )))
+        }
+    }
+}
+
+struct Shared {
+    sites: Vec<(String, Arc<dyn Site>)>,
+    single: bool,
+    settings: Settings,
+    next_id: AtomicU64,
+}
+
+impl Shared {
+    fn select(&self, request: &http::Request<Incoming>) -> Option<&Arc<dyn Site>> {
+        if self.single {
+            return Some(&self.sites[0].1);
+        }
+        let host = request_host(request.headers(), request.uri())?;
+        self.sites
+            .iter()
+            .find(|(h, _)| h.eq_ignore_ascii_case(host))
+            .map(|(_, s)| s)
+    }
+
+    async fn handle(
+        &self,
+        request: http::Request<Incoming>,
+        peer: SocketAddr,
+    ) -> http::Response<ResponseBody> {
+        let Some(site) = self.select(&request) else {
+            return Response::text("Misdirected Request\n")
+                .status(StatusCode::MISDIRECTED_REQUEST)
+                .into_http_response();
+        };
+        let info = RequestInfo {
+            peer: Some(peer),
+            secure: false,
+            request_id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            body_limit: self.settings.body_limit,
+        };
+        respond(site.as_ref(), request.map(Body::incoming), info)
+            .await
+            .into_http_response()
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+    tracing::info!("shutdown signal received");
+}

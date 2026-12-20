@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/paca-core", "crates/paca-sdk"]
+exclude = ["benchmarks/servers"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/cmm-cmm/Paca-Engine"
+homepage = "https://konexforge.com"
+authors = ["KonexForge"]
+
+[workspace.dependencies]
+bytes = "1"
+form_urlencoded = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-graceful", "http1"] }
+matchit = "0.8"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "signal", "macros", "sync"] }
+toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
+tracing = "0.1"

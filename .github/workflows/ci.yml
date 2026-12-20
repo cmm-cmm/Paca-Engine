@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the compiler; rustup installs it here.
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (all features)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Clippy (no default features)
+        run: cargo clippy --all-targets -p paca-core --no-default-features --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Docs build without warnings
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: No Axum, Tower or Caddy in the Paca dependency tree
+        shell: bash
+        run: |
+          if cargo tree -p paca-sdk -e normal --prefix none | grep -Ei '^(axum|tower|caddy)'; then
+            echo "Paca must not depend on Axum/Tower (doc 03, G1)"; exit 1
+          fi
+
+  bench-servers:
+    name: Comparison servers build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benchmarks/servers
+      - name: Build Hyper, Axum and Paca comparison servers
+        run: cargo build --release --manifest-path benchmarks/servers/Cargo.toml

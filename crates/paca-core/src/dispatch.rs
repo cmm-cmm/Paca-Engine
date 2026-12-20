@@ -1,0 +1,115 @@
+//! Request order inside a site (ADR §8, steps 5–7): router → Context →
+//! handler under `catch_unwind` → response.
+
+use crate::body::{Body, ResponseBody};
+use crate::context::{Context, RequestInfo};
+use crate::error::Error;
+use crate::handler::BoxFuture;
+use crate::response::{IntoResponse, Response};
+use crate::router::{Lookup, Router};
+use futures_util::FutureExt;
+use http::header::{ALLOW, CONTENT_LENGTH};
+use http::{HeaderValue, Method, StatusCode};
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+pub(crate) enum Dispatched {
+    Ready(Response),
+    Pending(BoxFuture),
+}
+
+pub(crate) trait Site: Send + Sync {
+    fn dispatch(&self, request: http::Request<Body>, info: RequestInfo) -> Dispatched;
+}
+
+pub(crate) struct AppSite<S> {
+    pub state: Arc<S>,
+    pub router: Router<S>,
+}
+
+pub(crate) fn not_found() -> Response {
+    Response::text("Not Found\n").status(StatusCode::NOT_FOUND)
+}
+
+impl<S: Send + Sync + 'static> Site for AppSite<S> {
+    fn dispatch(&self, request: http::Request<Body>, info: RequestInfo) -> Dispatched {
+        let path = request.uri().path();
+        if !path.starts_with('/') {
+            return Dispatched::Ready(Error::bad_request("invalid request path").into_response());
+        }
+        let (endpoint, params) = match self.router.lookup(path) {
+            Lookup::Found(endpoint, params) => (endpoint, params),
+            Lookup::NotFound => return Dispatched::Ready(not_found()),
+            Lookup::BadPath => {
+                return Dispatched::Ready(
+                    Error::bad_request("invalid percent-encoding in path").into_response(),
+                );
+            }
+        };
+        let method = request.method();
+        let handler = endpoint.find(method).or_else(|| {
+            if method == Method::HEAD {
+                endpoint.find(&Method::GET)
+            } else {
+                None
+            }
+        });
+        match handler {
+            Some(handler) => {
+                let (parts, body) = request.into_parts();
+                let ctx = Context::new(parts, body, params, self.state.clone(), info);
+                Dispatched::Pending(handler.call(ctx))
+            }
+            None if method == Method::OPTIONS => Dispatched::Ready(with_allow(
+                Response::empty().status(StatusCode::NO_CONTENT),
+                endpoint.allow(),
+            )),
+            None => Dispatched::Ready(with_allow(
+                Response::text("Method Not Allowed\n").status(StatusCode::METHOD_NOT_ALLOWED),
+                endpoint.allow(),
+            )),
+        }
+    }
+}
+
+fn with_allow(mut response: Response, allow: &HeaderValue) -> Response {
+    response.headers_mut().insert(ALLOW, allow.clone());
+    response
+}
+
+/// Runs one request through a site, catching handler panics (with
+/// `panic = "unwind"`) so other requests and connections are unaffected.
+pub(crate) async fn respond(
+    site: &dyn Site,
+    request: http::Request<Body>,
+    info: RequestInfo,
+) -> Response {
+    let head = request.method() == Method::HEAD;
+    let mut response = match site.dispatch(request, info) {
+        Dispatched::Ready(response) => response,
+        Dispatched::Pending(future) => match AssertUnwindSafe(future).catch_unwind().await {
+            Ok(response) => response,
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "non-string panic payload".to_owned());
+                Error::internal("handler panicked")
+                    .with_source(std::io::Error::other(message))
+                    .into_response()
+            }
+        },
+    };
+    if head {
+        if !response.headers().contains_key(CONTENT_LENGTH)
+            && let Some(length) = response.body_size_hint()
+        {
+            response
+                .headers_mut()
+                .insert(CONTENT_LENGTH, HeaderValue::from(length));
+        }
+        response.replace_body(ResponseBody::empty());
+    }
+    response
+}

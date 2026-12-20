@@ -1,0 +1,39 @@
+//! Paca Engine core.
+//!
+//! Applications use the `paca` crate (package `paca-sdk`), which re-exports
+//! this one. The contract follows the ADR "Hợp đồng Core API" (2026-12-20):
+//! one `Context<S>` argument per handler, typed state, `{id}`/`{*rest}`
+//! routes, exact trailing-slash matching, automatic HEAD/OPTIONS/405.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod app;
+mod body;
+mod config;
+mod context;
+mod dispatch;
+mod error;
+mod handler;
+mod response;
+mod router;
+mod server;
+mod test_client;
+
+pub use app::App;
+pub use body::{Body, BoxError, ResponseBody};
+pub use context::Context;
+pub use error::{Error, Result};
+pub use handler::Handler;
+pub use response::{IntoResponse, Response};
+pub use server::Server;
+pub use test_client::{TestClient, TestRequest, TestResponse};
+
+/// Runs blocking or CPU-heavy work on Tokio's blocking pool, off the request threads.
+pub use tokio::task::spawn_blocking;
+
+pub use bytes;
+pub use http;
+pub use http::{Method, StatusCode};
+#[cfg(feature = "json")]
+pub use serde_json;

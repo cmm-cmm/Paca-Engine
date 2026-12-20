@@ -1,2 +1,92 @@
-# Paca-Engine
-Rust Server
+# Paca Engine
+
+**Built in Rust. Built for Speed.**
+
+Paca Engine is a native Rust web application server: you write the backend as
+plain `async fn`s, Paca owns HTTP, routing, limits and the server lifecycle,
+and everything builds into one native executable. No Axum, no Caddy, no
+separate app process (design "phương án C": the app is linked at build time
+and handles requests in the same process).
+
+> **Status: G1 prototype (0.0.1).** HTTP/1.1 only, no TLS, no static files
+> yet. The API follows the ADR *Hợp đồng Core API* and may change while G1/G2
+> test it. Not for production.
+
+## Hello
+
+```rust
+use paca::{App, Context, Error, Response, Result, Server};
+
+struct AppState { greeting: String }
+
+async fn hello(ctx: Context<AppState>) -> Response {
+    Response::text(&ctx.state().greeting)
+}
+
+async fn user(ctx: Context<AppState>) -> Result<Response> {
+    let id: u64 = ctx.param("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| Error::bad_request("id phải là số"))?;
+    Ok(Response::json(&paca::serde_json::json!({ "id": id })))
+}
+
+fn main() -> Result<()> {
+    let app = App::with_state(AppState { greeting: "Hello Paca Engine!".into() })
+        .get("/", hello)
+        .get("/users/{id}", user);
+    Server::bind("127.0.0.1:8080").mount("localhost", app).run()
+}
+```
+
+```sh
+cargo run --example hello
+curl http://127.0.0.1:8080/users/7
+```
+
+## What works in G1
+
+- `App<S>` with typed state, `get/post/put/patch/delete/route`.
+- Routes `/users/{id}` and `/files/{*rest}`; static segments win over
+  parameters; ambiguous or duplicate routes stop the server at start-up, all
+  errors listed at once. Trailing `/` matches exactly.
+- Automatic `HEAD` (from `GET`), `OPTIONS` (204 + `Allow`) and 405 + `Allow`.
+- `Context`: method, URI, headers, host, peer address, request id, decoded
+  route params, query pairs, `query::<T>()`, body read once
+  (`body_bytes`, `body_text`, `json::<T>()`, `take_body`), 413 past the limit
+  (default 1 MiB), 415 for JSON without a JSON content type.
+- `Response` builders (`text`, `html`, `json`, `bytes`, `empty`, redirects,
+  `stream`) and `IntoResponse` for common types; `Error` shows its message for
+  4xx and only a generic text for 5xx.
+- Handler panics become 500 without affecting other requests.
+- HTTP/1.1 keep-alive, header read timeout, graceful shutdown on Ctrl+C or
+  SIGTERM (drain up to 30 s), several apps by `Host` (421 for others).
+- `paca.toml` (`[server] listen`, `graceful_shutdown_ms`, `[limits]
+  request_body_bytes`, `header_read_timeout_ms`); unknown keys are errors.
+- `TestClient` runs requests in process without a socket.
+
+Not yet: TLS, HTTP/2, static files, streaming limits and timeouts per
+request, middleware and extractors (G3), CLI (G3).
+
+## Layout
+
+```
+crates/paca-core   server, router, Context, Response, Error, TestClient
+crates/paca-sdk    the public crate, imported as `paca`
+benchmarks/        Hyper / Axum / Paca comparison servers and load scripts
+doc/               provenance and dependency notes
+```
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo fmt --all
+```
+
+`rust-toolchain.toml` pins Rust 1.97.0; rustup installs it per user, no admin
+rights needed. Benchmarks: see `benchmarks/README.md`.
+
+## License
+
+MIT. See `LICENSE` and `doc/PROVENANCE.md`.

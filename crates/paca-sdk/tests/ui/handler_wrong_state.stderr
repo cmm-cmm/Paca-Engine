@@ -1,0 +1,23 @@
+error[E0631]: type mismatch in function arguments
+  --> tests/ui/handler_wrong_state.rs:11:42
+   |
+ 6 | async fn wants_cache(_ctx: Context<Cache>) -> &'static str {
+   | ---------------------------------------------------------- found signature defined here
+...
+11 |     let _ = App::with_state(Db).get("/", wants_cache);
+   |                                 ---      ^^^^^^^^^^^ expected due to this
+   |                                 |
+   |                                 required by a bound introduced by this call
+   |
+   = note: expected function signature `fn(paca::Context<Db>) -> _`
+              found function signature `fn(paca::Context<Cache>) -> _`
+   = note: required for `fn(paca::Context<Cache>) -> impl Future<Output = &'static str> {wants_cache}` to implement `Handler<Db>`
+note: required by a bound in `App::<S>::get`
+  --> $WORKSPACE/crates/paca-core/src/app.rs
+   |
+   |     pub fn get<H: Handler<S>>(self, path: &str, handler: H) -> Self {
+   |                   ^^^^^^^^^^ required by this bound in `App::<S>::get`
+help: consider wrapping the function in a closure
+   |
+11 |     let _ = App::with_state(Db).get("/", |arg0: paca::Context<Db>| wants_cache(/* paca::Context<Cache> */));
+   |                                          +++++++++++++++++++++++++            ++++++++++++++++++++++++++++

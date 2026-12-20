@@ -1,0 +1,27 @@
+[package]
+name = "paca-sdk"
+description = "Paca Engine SDK: write native Rust web apps with `use paca::...`"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+name = "paca"
+
+[features]
+default = ["json", "query"]
+json = ["paca-core/json"]
+query = ["paca-core/query"]
+
+[dependencies]
+paca-core = { path = "../paca-core", version = "0.0.1", default-features = false }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+trybuild = "1"
