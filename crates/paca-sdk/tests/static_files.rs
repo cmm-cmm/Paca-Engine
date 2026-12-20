@@ -45,7 +45,8 @@ async fn serves_files_with_type_length_and_validators() {
     assert_eq!(r.header("content-type"), Some("text/css; charset=utf-8"));
     assert_eq!(r.header("content-length"), Some("6"));
     assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
-    assert!(r.header("etag").unwrap().starts_with("W/\""));
+    assert!(r.header("etag").unwrap().starts_with('"'));
+    assert_eq!(r.header("accept-ranges"), Some("bytes"));
     assert!(r.header("last-modified").is_some());
     assert_eq!(
         c.get("/assets/app.wasm")
@@ -234,4 +235,106 @@ async fn whole_site_mount_serves_root_index() {
     let c = TestClient::new(App::new().static_dir("/", &s.root));
     assert_eq!(c.get("/").send().await.text(), "<h1>home</h1>");
     assert_eq!(c.get("/docs/").send().await.text(), "<h1>docs</h1>");
+}
+
+#[tokio::test]
+async fn single_byte_ranges() {
+    let s = site("range");
+    std::fs::write(s.root.join("abc.txt"), "0123456789").unwrap();
+    let c = client(&s.root);
+    let get = |range: &'static str| c.get("/assets/abc.txt").header("range", range).send();
+
+    let r = get("bytes=0-4").await;
+    assert_eq!(
+        (r.status(), r.text().as_str()),
+        (StatusCode::PARTIAL_CONTENT, "01234")
+    );
+    assert_eq!(r.header("content-range"), Some("bytes 0-4/10"));
+    assert_eq!(r.header("content-length"), Some("5"));
+
+    let r = get("bytes=-3").await;
+    assert_eq!(
+        (r.status(), r.text().as_str()),
+        (StatusCode::PARTIAL_CONTENT, "789")
+    );
+    let r = get("bytes=7-").await;
+    assert_eq!(
+        (r.text().as_str(), r.header("content-range")),
+        ("789", Some("bytes 7-9/10"))
+    );
+    let r = get("bytes=8-100").await;
+    assert_eq!(r.text(), "89");
+
+    let r = get("bytes=10-").await;
+    assert_eq!(
+        (r.status(), r.header("content-range")),
+        (StatusCode::RANGE_NOT_SATISFIABLE, Some("bytes */10"))
+    );
+
+    for ignored in ["bytes=0-1,4-5", "items=0-1", "bytes=5-2", "bytes=x-1"] {
+        let r = get(ignored).await;
+        assert_eq!(
+            (r.status(), r.text().as_str()),
+            (StatusCode::OK, "0123456789"),
+            "{ignored}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn if_range_falls_back_to_the_whole_file_when_stale() {
+    let s = site("ifrange");
+    std::fs::write(s.root.join("abc.txt"), "0123456789").unwrap();
+    let c = client(&s.root);
+    let etag = c
+        .get("/assets/abc.txt")
+        .send()
+        .await
+        .header("etag")
+        .unwrap()
+        .to_owned();
+    let r = c
+        .get("/assets/abc.txt")
+        .header("range", "bytes=0-1")
+        .header("if-range", etag.as_str())
+        .send()
+        .await;
+    assert_eq!(
+        (r.status(), r.text().as_str()),
+        (StatusCode::PARTIAL_CONTENT, "01")
+    );
+    let r = c
+        .get("/assets/abc.txt")
+        .header("range", "bytes=0-1")
+        .header("if-range", "\"old\"")
+        .send()
+        .await;
+    assert_eq!(
+        (r.status(), r.text().as_str()),
+        (StatusCode::OK, "0123456789")
+    );
+}
+
+#[tokio::test]
+async fn ranges_in_large_files_stream_the_right_slice() {
+    let s = site("bigrange");
+    let c = client(&s.root);
+    let all = std::fs::read(s.root.join("big.bin")).unwrap();
+    let r = c
+        .get("/assets/big.bin")
+        .header("range", "bytes=1000-299999")
+        .send()
+        .await;
+    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.bytes().as_ref(), &all[1000..300_000]);
+    let r = c
+        .head("/assets/big.bin")
+        .header("range", "bytes=0-99")
+        .send()
+        .await;
+    assert_eq!(
+        (r.status(), r.header("content-length")),
+        (StatusCode::PARTIAL_CONTENT, Some("100"))
+    );
+    assert!(r.bytes().is_empty());
 }

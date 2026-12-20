@@ -58,8 +58,9 @@ curl http://127.0.0.1:8080/users/7
   `stream`) and `IntoResponse` for common types; `Error` shows its message for
   4xx and only a generic text for 5xx.
 - `App::static_dir("/assets", "./public")`: GET/HEAD, MIME types, ETag and
-  Last-Modified with 304, `index.html` for directories (308 to add the
-  trailing `/`), large files streamed. Refuses `..`, hidden files, `\`, `:`,
+  Last-Modified with 304, single byte ranges (206/416, `If-Range`),
+  `index.html` for directories (308 to add the trailing `/`), large files
+  streamed. Refuses `..`, hidden files, `\`, `:`,
   NUL, Windows device names and symlinks that lead out of the root. An app
   route under a static prefix stops the server at start-up.
 - Handler panics become 500 without affecting other requests.
@@ -96,7 +97,7 @@ compiler (aws-lc-rs). Certificates are operator-managed for now: no reload,
 no ACME yet.
 
 Not yet: certificate reload and SNI with several certificates, ACME, HTTP/2
-without TLS, Range requests, middleware and extractors (G3), CLI (G3).
+without TLS, middleware and extractors (G3), CLI (G3).
 
 ## Layout
 

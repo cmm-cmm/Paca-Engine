@@ -7,15 +7,18 @@
 //! and must stay under the canonical root, so a symlink cannot lead out.
 //! Only regular files are served; a directory serves its `index.html`.
 //!
+//! Single byte ranges (`Range: bytes=...`, `If-Range`) give 206 or 416;
+//! several ranges are answered with the whole file.
+//!
 //! Known gap (G2): the check and the open are two steps, so a file swapped
-//! for a symlink between them is not caught; handle-based checks come with
-//! the G2 static work, as do Range requests.
+//! for a symlink between them is not caught; handle-based checks come later.
 
 use crate::response::{IntoResponse, Response};
 use bytes::{Bytes, BytesMut};
 use http::header::{
-    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderMap, HeaderValue, IF_MODIFIED_SINCE,
-    IF_NONE_MATCH, LAST_MODIFIED, LOCATION, X_CONTENT_TYPE_OPTIONS,
+    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderValue,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE,
+    X_CONTENT_TYPE_OPTIONS,
 };
 use http::{Method, StatusCode};
 use http_body::{Body as HttpBody, Frame, SizeHint};
@@ -25,7 +28,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll, ready};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncSeekExt, ReadBuf};
 
 /// Files up to this size are read in one go; larger ones are streamed.
 const INLINE_LIMIT: u64 = 256 * 1024;
@@ -226,22 +229,52 @@ pub(crate) async fn serve(
         return response;
     }
 
+    // Range applies only when If-Range (if any) still names this version.
+    let range = match parse_range(&headers, length) {
+        Some(range) if if_range_holds(&headers, &etag, last_modified.as_deref()) => range,
+        _ => RangeRequest::Full,
+    };
+    let (status, start, count) = match range {
+        RangeRequest::Full => (StatusCode::OK, 0, length),
+        RangeRequest::Part(start, end) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+        RangeRequest::Unsatisfiable => {
+            let mut response = Response::empty().status(StatusCode::RANGE_NOT_SATISFIABLE);
+            let h = response.headers_mut();
+            h.insert(CONTENT_RANGE, header(format!("bytes */{length}")));
+            h.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            return response;
+        }
+    };
+
     let mut response = if method == Method::HEAD {
         Response::empty()
-    } else if length <= INLINE_LIMIT {
-        match read_all(file, length).await {
-            Ok(bytes) => Response::bytes(bytes),
-            Err(_) => return not_found(),
-        }
     } else {
-        Response::stream(FileBody::new(file, length))
-    };
+        let mut file = file;
+        if start > 0 && file.seek(io::SeekFrom::Start(start)).await.is_err() {
+            return not_found();
+        }
+        if count <= INLINE_LIMIT {
+            match read_exact(file, count).await {
+                Ok(bytes) => Response::bytes(bytes),
+                Err(_) => return not_found(),
+            }
+        } else {
+            Response::stream(FileBody::new(file, count))
+        }
+    }
+    .status(status);
     let h = response.headers_mut();
     h.insert(
         CONTENT_TYPE,
         HeaderValue::from_static(content_type(&canonical)),
     );
-    h.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    h.insert(CONTENT_LENGTH, HeaderValue::from(count));
+    if status == StatusCode::PARTIAL_CONTENT {
+        h.insert(
+            CONTENT_RANGE,
+            header(format!("bytes {start}-{}/{length}", start + count - 1)),
+        );
+    }
     h.insert(ETAG, etag);
     if let Some(lm) = last_modified
         && let Ok(v) = HeaderValue::from_str(&lm)
@@ -249,22 +282,86 @@ pub(crate) async fn serve(
         h.insert(LAST_MODIFIED, v);
     }
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(ACCEPT_RANGES, HeaderValue::from_static("none"));
+    h.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response
 }
 
-async fn read_all(mut file: tokio::fs::File, length: u64) -> io::Result<Bytes> {
+fn header(value: String) -> HeaderValue {
+    HeaderValue::from_str(&value).expect("ASCII digits and spaces")
+}
+
+/// Reads exactly `count` bytes, so a file that grew since `metadata` does
+/// not send more than `Content-Length` announced.
+async fn read_exact(file: tokio::fs::File, count: u64) -> io::Result<Bytes> {
     use tokio::io::AsyncReadExt;
-    let mut buf = Vec::with_capacity(length as usize);
-    file.read_to_end(&mut buf).await?;
+    let mut buf = vec![0u8; count as usize];
+    let mut file = file;
+    file.read_exact(&mut buf).await?;
     Ok(Bytes::from(buf))
+}
+
+enum RangeRequest {
+    Full,
+    /// Inclusive byte positions.
+    Part(u64, u64),
+    Unsatisfiable,
+}
+
+/// One `bytes=` range (RFC 9110 §14). Several ranges, other units or bad
+/// syntax are ignored, which the RFC allows: the whole file is sent.
+fn parse_range(headers: &HeaderMap, length: u64) -> Option<RangeRequest> {
+    let value = headers.get(RANGE)?.to_str().ok()?.trim();
+    let spec = value.strip_prefix("bytes=")?.trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (first, last) = spec.split_once('-')?;
+    let (first, last) = (first.trim(), last.trim());
+    if first.is_empty() {
+        let suffix: u64 = last.parse().ok()?;
+        if suffix == 0 || length == 0 {
+            return Some(RangeRequest::Unsatisfiable);
+        }
+        return Some(RangeRequest::Part(
+            length.saturating_sub(suffix),
+            length - 1,
+        ));
+    }
+    let start: u64 = first.parse().ok()?;
+    let end = if last.is_empty() {
+        u64::MAX
+    } else {
+        last.parse().ok()?
+    };
+    if end < start {
+        return None;
+    }
+    if start >= length {
+        return Some(RangeRequest::Unsatisfiable);
+    }
+    Some(RangeRequest::Part(start, end.min(length - 1)))
+}
+
+/// If-Range holds when absent, or when it equals the current strong ETag or
+/// the exact Last-Modified date.
+fn if_range_holds(headers: &HeaderMap, etag: &HeaderValue, last_modified: Option<&str>) -> bool {
+    let Some(value) = headers.get(IF_RANGE).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let value = value.trim();
+    if value.starts_with('"') {
+        return etag.to_str().is_ok_and(|ours| ours == value);
+    }
+    last_modified == Some(value)
 }
 
 fn etag(length: u64, modified: Option<SystemTime>) -> HeaderValue {
     let nanos = modified
         .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    HeaderValue::from_str(&format!("W/\"{length:x}-{nanos:x}\"")).expect("hex is a valid header")
+    // Strong: size and modification time in nanoseconds, so it can serve
+    // If-Range, which accepts only strong validators.
+    HeaderValue::from_str(&format!("\"{length:x}-{nanos:x}\"")).expect("hex is a valid header")
 }
 
 /// RFC 9110 §13.1: If-None-Match wins; If-Modified-Since only without it.
