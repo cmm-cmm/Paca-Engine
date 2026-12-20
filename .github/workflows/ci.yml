@@ -42,6 +42,9 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Benches compile
+        run: cargo bench --no-run --locked
+
       - name: Docs build without warnings
         run: cargo doc --no-deps --locked
         env:
