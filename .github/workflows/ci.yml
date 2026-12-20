@@ -94,6 +94,31 @@ jobs:
           cd "$RUNNER_TEMP/ssr"
           "$PACA" check
 
+  dx:
+    name: Dev loop timings (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      # Measures, does not gate: shared CI runners are noisy. Targets (doc 03
+      # G3): static <= 300 ms, template <= 500 ms, small Rust edit <= 5 s.
+      - name: 20 edits per class with paca dev
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" benchmarks/dx_loop.py "$GITHUB_WORKSPACE/target/debug/paca" \
+            "$GITHUB_WORKSPACE/crates/paca-sdk" "$RUNNER_TEMP/dx" 20 | tee dx.jsonl
+          echo "### Dev loop (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' dx.jsonl >> "$GITHUB_STEP_SUMMARY"
+
   container:
     name: Container image of a fresh app (ubuntu-latest)
     runs-on: ubuntu-latest
