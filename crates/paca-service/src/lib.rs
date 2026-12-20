@@ -3,17 +3,18 @@
 //! ```no_run
 //! use paca_core::{App, Context, Server};
 //! fn main() -> paca_core::Result<()> {
-//!     let app = App::new().get("/", |_c: Context| async { "hello" });
-//!     let server = Server::from_config("paca.toml")?.mount("localhost", app);
-//!     paca_service::run("my-site", server)
+//!     paca_service::run("my-site", || {
+//!         let app = App::new().get("/", |_c: Context| async { "hello" });
+//!         Ok(Server::from_config("paca.toml")?.mount("localhost", app))
+//!     })
 //! }
 //! ```
 //!
 //! On Windows, when the Service Control Manager starts the program, the
 //! server runs as service `name`: Stop and system shutdown drain
 //! connections like Ctrl+C does, and the working directory becomes the
-//! executable's folder so `paca.toml`, `public/` and `templates/` next to it
-//! are found. Started from a console, it runs as a normal program. On other
+//! executable's folder before `make` runs, so `paca.toml`, `public/` and
+//! `templates/` next to it are found (a service starts in System32). Started from a console, it runs as a normal program. On other
 //! systems this is `Server::run`. Registering the service is a separate,
 //! one-time step that needs an administrator (see doc/DEPLOY.md).
 //!
@@ -24,17 +25,23 @@
 
 use paca_core::{Result, Server};
 
-/// Runs `server` as the Windows service `name` when the Service Control
-/// Manager started this process, and as a normal program otherwise.
-pub fn run(name: &'static str, server: Server) -> Result<()> {
+/// Builds the server with `make` and runs it: as the Windows service `name`
+/// when the Service Control Manager started this process, and as a normal
+/// program otherwise. `make` runs after the working directory is set, so
+/// relative paths in it (such as `paca.toml`) resolve next to the executable
+/// under the service.
+pub fn run<F>(name: &'static str, make: F) -> Result<()>
+where
+    F: FnOnce() -> Result<Server> + Send + 'static,
+{
     #[cfg(windows)]
     {
-        windows::run(name, server)
+        windows::run(name, Box::new(make))
     }
     #[cfg(not(windows))]
     {
         let _ = name;
-        server.run()
+        make()?.run()
     }
 }
 
@@ -49,8 +56,11 @@ mod windows {
     };
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 
-    /// The server and name, handed to the service thread the system starts.
-    static SLOT: Mutex<Option<(&'static str, Server)>> = Mutex::new(None);
+    /// Builds the server once the working directory is set.
+    pub(super) type Make = Box<dyn FnOnce() -> Result<Server> + Send>;
+
+    /// The name and builder, handed to the service thread the system starts.
+    static SLOT: Mutex<Option<(&'static str, Make)>> = Mutex::new(None);
     /// What the service thread reports back.
     static OUTCOME: Mutex<Option<Result<()>>> = Mutex::new(None);
 
@@ -72,13 +82,13 @@ mod windows {
         }
     }
 
-    pub(super) fn run(name: &'static str, server: Server) -> Result<()> {
-        *SLOT.lock().unwrap() = Some((name, server));
+    pub(super) fn run(name: &'static str, make: Make) -> Result<()> {
+        *SLOT.lock().unwrap() = Some((name, make));
         match entry::start(name) {
             Ok(()) => OUTCOME.lock().unwrap().take().unwrap_or(Ok(())),
             Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(NOT_A_SERVICE) => {
-                let (_, server) = SLOT.lock().unwrap().take().expect("set above");
-                server.run()
+                let (_, make) = SLOT.lock().unwrap().take().expect("set above");
+                make()?.run()
             }
             Err(e) => Err(Error::internal("cannot start the Windows service").with_source(e)),
         }
@@ -97,7 +107,7 @@ mod windows {
     }
 
     fn service_main() {
-        let Some((name, server)) = SLOT.lock().unwrap().take() else {
+        let Some((name, make)) = SLOT.lock().unwrap().take() else {
             return;
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -128,13 +138,15 @@ mod windows {
         {
             let _ = std::env::set_current_dir(dir);
         }
-        let _ = status_handle.set_service_status(status(
-            ServiceState::Running,
-            ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-            0,
-        ));
-        let result = server.run_until(async {
-            let _ = stop_rx.await;
+        let result = make().and_then(|server| {
+            let _ = status_handle.set_service_status(status(
+                ServiceState::Running,
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+                0,
+            ));
+            server.run_until(async {
+                let _ = stop_rx.await;
+            })
         });
         let code = if result.is_ok() { 0 } else { 1 };
         let _ = status_handle.set_service_status(status(

@@ -85,13 +85,15 @@ and runs this image for a freshly generated app on every push.
 
 ## Windows
 
-Apps made with `paca init` call `paca::service::run(name, server)` (SDK
+Apps made with `paca init` call `paca::service::run(name, || build)` (SDK
 feature `service`): started by the Service Control Manager they run as the
 Windows service `name`, started from a console they run as a normal
 program, and on other systems it is `Server::run`. Stop and system
-shutdown drain connections like Ctrl+C. The service's working directory
-is the executable's folder, so `paca.toml`, `public/` and `templates/` sit
-next to the `.exe`.
+shutdown drain connections like Ctrl+C. A service starts in System32, so
+`run` first moves to the executable's folder and only then calls the
+closure that builds the server: `paca.toml`, `public/` and `templates/` sit
+next to the `.exe`. If building fails (say `paca.toml` is invalid), the
+service stops with exit code 1, which `sc.exe query <name>` shows.
 
 Register it once, in an elevated PowerShell (registering a service always
 needs an administrator; running it does not):

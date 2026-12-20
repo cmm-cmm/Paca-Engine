@@ -10,12 +10,13 @@ use paca_core::{App, Context, Server};
 use std::time::Duration;
 
 fn main() -> paca_core::Result<()> {
-    let app = App::new()
-        .get("/", |_c: Context| async { "service ok" })
-        .get("/slow", |_c: Context| async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            "slow done"
-        });
-    let server = Server::bind("127.0.0.1:18095").mount("localhost", app);
-    paca_service::run("PacaDemo", server)
+    paca_service::run("PacaDemo", || {
+        let app = App::new()
+            .get("/", |_c: Context| async { "service ok" })
+            .get("/slow", |_c: Context| async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                "slow done"
+            });
+        Ok(Server::bind("127.0.0.1:18095").mount("localhost", app))
+    })
 }

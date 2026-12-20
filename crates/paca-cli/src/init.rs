@@ -167,14 +167,17 @@ async fn hello(ctx: Context) -> Result<Response> {
 }
 
 fn main() -> Result<()> {
-    let app = App::new()
-        .get("/", index)
-        .get("/api/hello", hello)
-        .static_dir("/static", "public");
-    let server = Server::from_config("paca.toml")?.mount("localhost", app);
     // A Windows service when started by the Service Control Manager
-    // (deploy/windows-service.ps1), Server::run everywhere else.
-    paca::service::run("__APP_NAME__", server)
+    // (deploy/windows-service.ps1), Server::run everywhere else. The closure
+    // runs after a service moves to the executable's folder, so paca.toml
+    // and public/ are found there.
+    paca::service::run("__APP_NAME__", || {
+        let app = App::new()
+            .get("/", index)
+            .get("/api/hello", hello)
+            .static_dir("/static", "public");
+        Ok(Server::from_config("paca.toml")?.mount("localhost", app))
+    })
 }
 "#;
 
@@ -223,17 +226,20 @@ async fn index(ctx: Context<State>) -> Result<Response> {
 }
 
 fn main() -> Result<()> {
-    let dev = std::env::var_os("PACA_DEV").is_some();
-    let state = State {
-        templates: (!dev).then(environment),
-    };
-    let app = App::with_state(state)
-        .get("/", index)
-        .static_dir("/static", "public");
-    let server = Server::from_config("paca.toml")?.mount("localhost", app);
     // A Windows service when started by the Service Control Manager
-    // (deploy/windows-service.ps1), Server::run everywhere else.
-    paca::service::run("__APP_NAME__", server)
+    // (deploy/windows-service.ps1), Server::run everywhere else. The closure
+    // runs after a service moves to the executable's folder, so paca.toml,
+    // public/ and templates/ are found there.
+    paca::service::run("__APP_NAME__", || {
+        let dev = std::env::var_os("PACA_DEV").is_some();
+        let state = State {
+            templates: (!dev).then(environment),
+        };
+        let app = App::with_state(state)
+            .get("/", index)
+            .static_dir("/static", "public");
+        Ok(Server::from_config("paca.toml")?.mount("localhost", app))
+    })
 }
 "#;
 
