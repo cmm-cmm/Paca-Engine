@@ -16,6 +16,8 @@ pub(crate) struct Settings {
     pub request_timeout: Duration,
     pub max_connections: usize,
     pub header_bytes: usize,
+    /// How often TLS files are checked for changes; zero turns it off.
+    pub tls_reload: Duration,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             request_timeout: Duration::from_secs(30),
             max_connections: 1024,
             header_bytes: 64 * 1024,
+            tls_reload: Duration::from_secs(10),
         }
     }
 }
@@ -45,7 +48,16 @@ struct ServerSection {
     listen: String,
     graceful_shutdown_ms: Option<u64>,
     max_connections: Option<usize>,
-    tls: Option<TlsSection>,
+    tls_reload_ms: Option<u64>,
+    tls: Option<TlsList>,
+}
+
+/// `[server.tls]` (one pair) or `[[server.tls]]` (several, chosen by SNI).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TlsList {
+    One(TlsSection),
+    Many(Vec<TlsSection>),
 }
 
 #[derive(Deserialize)]
@@ -60,7 +72,7 @@ pub(crate) struct Parsed {
     pub listen: SocketAddr,
     pub settings: Settings,
     /// Certificate and key paths, resolved against the config file's folder.
-    pub tls: Option<(PathBuf, PathBuf)>,
+    pub tls: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -119,7 +131,17 @@ pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
         Some(dir) if Path::new(p).is_relative() => dir.join(p),
         _ => PathBuf::from(p),
     };
-    let tls = file.server.tls.map(|t| (resolve(&t.cert), resolve(&t.key)));
+    if let Some(ms) = file.server.tls_reload_ms {
+        settings.tls_reload = Duration::from_millis(ms);
+    }
+    let tls = match file.server.tls {
+        None => Vec::new(),
+        Some(TlsList::One(t)) => vec![t],
+        Some(TlsList::Many(list)) => list,
+    }
+    .into_iter()
+    .map(|t| (resolve(&t.cert), resolve(&t.key)))
+    .collect();
     Ok(Parsed {
         listen,
         settings,

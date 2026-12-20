@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 /// The HTTP server: listener, limits and mounted apps.
@@ -29,7 +30,7 @@ use tokio::net::TcpListener;
 pub struct Server {
     listen: Option<SocketAddr>,
     settings: Settings,
-    tls: Option<(PathBuf, PathBuf)>,
+    tls: Vec<(PathBuf, PathBuf)>,
     sites: Vec<(String, Arc<dyn Site>)>,
     errors: Vec<String>,
 }
@@ -76,7 +77,7 @@ impl Server {
         Self {
             listen: None,
             settings: Settings::default(),
-            tls: None,
+            tls: Vec::new(),
             sites: Vec::new(),
             errors: Vec::new(),
         }
@@ -118,8 +119,21 @@ impl Server {
 
     /// Serves HTTPS with this PEM certificate chain and private key; HTTP/2
     /// and HTTP/1.1 are offered by ALPN. Needs the `tls` feature.
+    ///
+    /// Call it again to add certificates for other names: the server picks
+    /// the first whose certificate covers the name the client asks for (SNI)
+    /// and otherwise the first one. Changed files are picked up without a
+    /// restart (see [`Server::tls_reload`]).
     pub fn tls(mut self, cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> Self {
-        self.tls = Some((cert.into(), key.into()));
+        self.tls.push((cert.into(), key.into()));
+        self
+    }
+
+    /// How often certificate and key files are checked for changes (default
+    /// 10 s; `Duration::ZERO` turns reloading off). A pair that fails to load
+    /// is logged and the previous one keeps serving.
+    pub fn tls_reload(mut self, every: Duration) -> Self {
+        self.settings.tls_reload = every;
         self
     }
 
@@ -171,9 +185,14 @@ impl Server {
             self.check()?;
         }
         let settings = self.settings;
-        let tls = self.tls_acceptor()?;
+        #[cfg(feature = "tls")]
+        let (tls, reloader) = self.tls_setup(settings.tls_reload)?;
         #[cfg(not(feature = "tls"))]
-        let () = tls.unwrap_or(());
+        if !self.tls.is_empty() {
+            return Err(Error::internal(
+                "TLS is configured but Paca was built without the `tls` feature",
+            ));
+        }
         let shared = Arc::new(Shared {
             single: self.sites.len() == 1,
             sites: self.sites,
@@ -227,6 +246,10 @@ impl Server {
             }
         }
         drop(listener);
+        #[cfg(feature = "tls")]
+        if let Some(reloader) = reloader {
+            reloader.abort();
+        }
         tokio::select! {
             () = graceful.shutdown() => {}
             () = tokio::time::sleep(settings.graceful_shutdown) => {
@@ -236,28 +259,43 @@ impl Server {
         Ok(())
     }
 
+    /// Loads the certificates, builds the acceptor and starts the task that
+    /// reloads changed files.
     #[cfg(feature = "tls")]
-    fn tls_acceptor(&self) -> Result<Option<tokio_rustls::TlsAcceptor>> {
-        let Some((cert, key)) = &self.tls else {
-            return Ok(None);
-        };
-        let files = crate::tls::TlsFiles {
-            cert: cert.clone(),
-            key: key.clone(),
-        };
-        crate::tls::acceptor(&files)
-            .map(Some)
-            .map_err(Error::internal)
-    }
-
-    #[cfg(not(feature = "tls"))]
-    fn tls_acceptor(&self) -> Result<Option<()>> {
-        if self.tls.is_some() {
-            return Err(Error::internal(
-                "TLS is configured but Paca was built without the `tls` feature",
-            ));
+    #[allow(clippy::type_complexity)]
+    fn tls_setup(
+        &self,
+        reload_every: Duration,
+    ) -> Result<(
+        Option<tokio_rustls::TlsAcceptor>,
+        Option<tokio::task::JoinHandle<()>>,
+    )> {
+        if self.tls.is_empty() {
+            return Ok((None, None));
         }
-        Ok(None)
+        let files: Vec<crate::tls::TlsFiles> = self
+            .tls
+            .iter()
+            .map(|(cert, key)| crate::tls::TlsFiles {
+                cert: cert.clone(),
+                key: key.clone(),
+            })
+            .collect();
+        let store = crate::tls::CertStore::load(&files).map_err(Error::internal)?;
+        let acceptor = store.acceptor().map_err(Error::internal)?;
+        let reloader = (!reload_every.is_zero()).then(|| {
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(reload_every);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                tick.tick().await;
+                loop {
+                    tick.tick().await;
+                    let store = store.clone();
+                    let _ = tokio::task::spawn_blocking(move || store.reload_changed()).await;
+                }
+            })
+        });
+        Ok((Some(acceptor), reloader))
     }
 
     fn check(&self) -> Result<()> {

@@ -99,11 +99,21 @@ key = "key.pem"     # PEM private key
 
 or `Server::bind(..).tls("cert.pem", "key.pem")`. rustls with the aws-lc-rs
 provider; ALPN offers `h2` then `http/1.1`. Building it needs CMake and a C
-compiler (aws-lc-rs). Certificates are operator-managed for now: no reload,
-no ACME yet.
+compiler (aws-lc-rs).
 
-Not yet: certificate reload and SNI with several certificates, ACME, HTTP/2
-without TLS, middleware and extractors (G3), CLI (G3).
+Several names: repeat the pair (`[[server.tls]]` in `paca.toml`, or call
+`.tls()` again). The server picks the first certificate that covers the
+name the client asks for (SNI, wildcards included) and otherwise the first
+one.
+
+Renewals need no restart: the files are checked every 10 s
+(`[server] tls_reload_ms`, `Server::tls_reload`, 0 turns it off). A new
+pair that fails to load (half-written file, key that does not match) is
+logged and the previous certificate keeps serving. Write the files in place
+or by rename; a change is noticed by modification time and size.
+
+Not yet: ACME, HTTP/2 without TLS, middleware and extractors (G3), CLI
+(G3).
 
 ## Layout
 

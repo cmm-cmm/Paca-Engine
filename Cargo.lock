@@ -518,6 +518,7 @@ dependencies = [
  "hyper-util",
  "matchit",
  "percent-encoding",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "serde_urlencoded",

@@ -17,7 +17,7 @@ json = ["dep:serde_json"]
 query = ["dep:serde_urlencoded"]
 # HTTPS with rustls (aws-lc-rs provider) and HTTP/2 negotiated by ALPN.
 # Off by default: aws-lc-rs needs CMake and a C compiler to build.
-tls = ["dep:tokio-rustls", "hyper/http2", "hyper-util/http2"]
+tls = ["dep:tokio-rustls", "dep:webpki", "hyper/http2", "hyper-util/http2"]
 
 [dependencies]
 bytes.workspace = true
@@ -38,3 +38,4 @@ tokio.workspace = true
 tokio-rustls = { workspace = true, optional = true }
 toml.workspace = true
 tracing.workspace = true
+webpki = { workspace = true, optional = true }
