@@ -20,6 +20,8 @@ pub(crate) struct Settings {
     pub tls_reload: Duration,
     /// How long a write may wait on a client that stopped reading.
     pub write_timeout: Duration,
+    /// Accepting continues this long after shutdown starts.
+    pub shutdown_delay: Duration,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             header_bytes: 64 * 1024,
             tls_reload: Duration::from_secs(10),
             write_timeout: Duration::from_secs(30),
+            shutdown_delay: Duration::ZERO,
         }
     }
 }
@@ -52,7 +55,16 @@ struct ServerSection {
     graceful_shutdown_ms: Option<u64>,
     max_connections: Option<usize>,
     tls_reload_ms: Option<u64>,
+    shutdown_delay_ms: Option<u64>,
     tls: Option<TlsList>,
+    health: Option<HealthSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HealthSection {
+    live: Option<String>,
+    ready: Option<String>,
 }
 
 /// `[server.tls]` (one pair) or `[[server.tls]]` (several, chosen by SNI).
@@ -76,6 +88,9 @@ pub(crate) struct Parsed {
     pub settings: Settings,
     /// Certificate and key paths, resolved against the config file's folder.
     pub tls: Vec<(PathBuf, PathBuf)>,
+    /// `[server.health]` probe paths.
+    pub live: Option<String>,
+    pub ready: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -143,6 +158,9 @@ pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
         Some(dir) if Path::new(p).is_relative() => dir.join(p),
         _ => PathBuf::from(p),
     };
+    if let Some(ms) = file.server.shutdown_delay_ms {
+        settings.shutdown_delay = Duration::from_millis(ms);
+    }
     if let Some(ms) = file.server.tls_reload_ms {
         settings.tls_reload = Duration::from_millis(ms);
     }
@@ -154,10 +172,16 @@ pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
     .into_iter()
     .map(|t| (resolve(&t.cert), resolve(&t.key)))
     .collect();
+    let (live, ready) = file
+        .server
+        .health
+        .map_or((None, None), |h| (h.live, h.ready));
     Ok(Parsed {
         listen,
         settings,
         tls,
+        live,
+        ready,
     })
 }
 

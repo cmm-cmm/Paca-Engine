@@ -532,6 +532,7 @@ dependencies = [
 name = "paca-sdk"
 version = "0.0.1"
 dependencies = [
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -541,6 +542,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "trybuild",
 ]
 

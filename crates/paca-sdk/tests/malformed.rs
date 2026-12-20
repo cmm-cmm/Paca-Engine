@@ -181,29 +181,58 @@ async fn idle_keep_alive_connection_is_closed() {
     assert!(matches!(next, Ok(Ok(0))), "{next:?}");
 }
 
-/// A client that stops reading a large response is cut off after the write
+/// An endless response body, so the server can only stop by giving up on
+/// the client (some platforms buffer tens of MiB on loopback).
+struct Endless;
+
+impl http_body::Body for Endless {
+    type Data = paca::bytes::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        static CHUNK: [u8; 64 * 1024] = [0; 64 * 1024];
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(
+            paca::bytes::Bytes::from_static(&CHUNK),
+        ))))
+    }
+}
+
+/// A client that stops reading a response is cut off after the write
 /// timeout instead of holding the connection forever.
 #[tokio::test]
 async fn client_that_stops_reading_is_cut_off() {
-    const SIZE: usize = 64 << 20;
-    let big = App::new().get("/", |_c: Context| async {
-        paca::Response::bytes(vec![0u8; SIZE])
-    });
+    let endless = App::new().get("/", |_c: Context| async { paca::Response::stream(Endless) });
     let server = Server::bind("127.0.0.1:0")
         .write_timeout(Duration::from_millis(300))
-        .mount("x", big);
+        .mount("x", endless);
     let (addr, _stop) = start(server).await;
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let mut out = Vec::new();
-    let drained = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut out)).await;
-    assert!(drained.is_ok(), "connection still open");
-    assert!(
-        out.len() < SIZE,
-        "whole response arrived ({} bytes)",
-        out.len()
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    // Drain what the kernel buffered; a guard that works closes the
+    // connection, otherwise the body never ends and the cap trips.
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0usize;
+    let closed = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => return true,
+                Ok(n) => total += n,
+            }
+            if total > 512 << 20 {
+                return false;
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        closed,
+        Ok(true),
+        "connection still open after {total} bytes"
     );
 }

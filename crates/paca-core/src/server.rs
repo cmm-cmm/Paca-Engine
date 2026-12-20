@@ -20,7 +20,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -32,6 +32,7 @@ pub struct Server {
     listen: Option<SocketAddr>,
     settings: Settings,
     tls: Vec<(PathBuf, PathBuf)>,
+    health: Health,
     sites: Vec<(String, Arc<dyn Site>)>,
     errors: Vec<String>,
 }
@@ -54,24 +55,30 @@ impl Server {
             Error::internal(format!("cannot read {}", path.display())).with_source(e)
         })?;
         let parsed = config::parse(&text, path.parent())?;
-        Ok(Self {
-            listen: Some(parsed.listen),
-            settings: parsed.settings,
-            tls: parsed.tls,
-            ..Self::empty()
-        })
+        Ok(Self::from_parsed(parsed))
     }
 
     /// A server configured by `paca.toml` text (relative paths are taken
     /// from the current directory).
     pub fn from_toml(text: &str) -> Result<Self> {
         let parsed = config::parse(text, None)?;
-        Ok(Self {
+        Ok(Self::from_parsed(parsed))
+    }
+
+    fn from_parsed(parsed: config::Parsed) -> Self {
+        let mut server = Self {
             listen: Some(parsed.listen),
             settings: parsed.settings,
             tls: parsed.tls,
             ..Self::empty()
-        })
+        };
+        if let Some(path) = parsed.live {
+            server = server.liveness_path(&path);
+        }
+        if let Some(path) = parsed.ready {
+            server = server.readiness_path(&path);
+        }
+        server
     }
 
     fn empty() -> Self {
@@ -79,6 +86,7 @@ impl Server {
             listen: None,
             settings: Settings::default(),
             tls: Vec::new(),
+            health: Health::default(),
             sites: Vec::new(),
             errors: Vec::new(),
         }
@@ -115,6 +123,35 @@ impl Server {
     /// 64 KiB, at least 8 KiB); larger heads get 431.
     pub fn header_bytes(mut self, bytes: usize) -> Self {
         self.settings.header_bytes = bytes.max(8192);
+        self
+    }
+
+    /// Answers `GET path` with 200 `ok` for every host, before routing: a
+    /// liveness probe for load balancers and orchestrators.
+    pub fn liveness_path(mut self, path: &str) -> Self {
+        self.health.live = Some(self.probe_path(path));
+        self
+    }
+
+    /// Answers `GET path` with 200 while serving and 503 once shutdown has
+    /// started (connections still draining), for every host, before routing.
+    pub fn readiness_path(mut self, path: &str) -> Self {
+        self.health.ready = Some(self.probe_path(path));
+        self
+    }
+
+    fn probe_path(&mut self, path: &str) -> String {
+        if !path.starts_with('/') {
+            self.errors
+                .push(format!("probe path {path:?} must start with '/'"));
+        }
+        path.to_owned()
+    }
+
+    /// Keeps accepting for this long after shutdown is asked for, with
+    /// readiness already 503 (default 0). Then connections drain.
+    pub fn shutdown_delay(mut self, delay: Duration) -> Self {
+        self.settings.shutdown_delay = delay;
         self
     }
 
@@ -205,6 +242,8 @@ impl Server {
             single: self.sites.len() == 1,
             sites: self.sites,
             settings,
+            health: self.health,
+            draining: AtomicBool::new(false),
         });
         let mut http1 = http1::Builder::new();
         http1
@@ -214,6 +253,20 @@ impl Server {
             .max_buf_size(settings.header_bytes);
         let graceful = GracefulShutdown::new();
         let slots = Arc::new(tokio::sync::Semaphore::new(settings.max_connections));
+        // Readiness turns to 503 as soon as shutdown is asked for; with a
+        // shutdown delay the server keeps accepting meanwhile, so a load
+        // balancer can notice before connections start to close.
+        let shutdown = {
+            let shared = shared.clone();
+            async move {
+                shutdown.await;
+                shared.draining.store(true, Ordering::Relaxed);
+                if !settings.shutdown_delay.is_zero() {
+                    tracing::info!(delay = ?settings.shutdown_delay, "shutdown requested; still accepting during the delay");
+                    tokio::time::sleep(settings.shutdown_delay).await;
+                }
+            }
+        };
         tokio::pin!(shutdown);
         loop {
             let slot = tokio::select! {
@@ -329,6 +382,43 @@ struct Shared {
     sites: Vec<(String, Arc<dyn Site>)>,
     single: bool,
     settings: Settings,
+    health: Health,
+    /// Set once shutdown starts: readiness turns to 503 while connections
+    /// drain.
+    draining: AtomicBool,
+}
+
+/// Built-in probe paths, answered for every host before routing.
+#[derive(Clone, Default)]
+struct Health {
+    live: Option<String>,
+    ready: Option<String>,
+}
+
+/// What the access log needs, captured only when someone listens.
+struct AccessLog {
+    method: http::Method,
+    path: String,
+    version: http::Version,
+    peer: SocketAddr,
+    request_id: u64,
+    started: std::time::Instant,
+}
+
+impl AccessLog {
+    fn emit(self, status: StatusCode) {
+        tracing::info!(
+            target: "paca::access",
+            method = %self.method,
+            path = %self.path,
+            version = ?self.version,
+            status = status.as_u16(),
+            micros = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            peer = %self.peer,
+            request_id = self.request_id,
+            "request"
+        );
+    }
 }
 
 impl Shared {
@@ -343,20 +433,65 @@ impl Shared {
             .map(|(_, s)| s)
     }
 
-    fn start(&self, request: http::Request<Incoming>, peer: SocketAddr, secure: bool) -> Started {
-        let Some(site) = self.select(&request) else {
-            return Started::ready(
-                Response::text("Misdirected Request\n").status(StatusCode::MISDIRECTED_REQUEST),
+    fn probe(&self, request: &http::Request<Incoming>) -> Option<Response> {
+        let path = request.uri().path();
+        let live = self.health.live.as_deref() == Some(path);
+        let ready = self.health.ready.as_deref() == Some(path);
+        if !live && !ready {
+            return None;
+        }
+        let method = request.method();
+        if method != http::Method::GET && method != http::Method::HEAD {
+            return Some(
+                Response::empty()
+                    .status(StatusCode::METHOD_NOT_ALLOWED)
+                    .header(http::header::ALLOW, "GET, HEAD"),
             );
+        }
+        let response = if ready && self.draining.load(Ordering::Relaxed) {
+            Response::text("draining\n").status(StatusCode::SERVICE_UNAVAILABLE)
+        } else {
+            Response::text("ok\n")
+        };
+        Some(response.header(http::header::CACHE_CONTROL, "no-store"))
+    }
+
+    fn start(
+        &self,
+        request: http::Request<Incoming>,
+        peer: SocketAddr,
+        secure: bool,
+    ) -> (Started, Option<Box<AccessLog>>) {
+        let request_id = next_request_id();
+        let log = tracing::enabled!(target: "paca::access", tracing::Level::INFO).then(|| {
+            Box::new(AccessLog {
+                method: request.method().clone(),
+                path: request.uri().path().to_owned(),
+                version: request.version(),
+                peer,
+                request_id,
+                started: std::time::Instant::now(),
+            })
+        });
+        let probed = (self.health.live.is_some() || self.health.ready.is_some())
+            .then(|| self.probe(&request))
+            .flatten();
+        if let Some(response) = probed {
+            return (Started::ready(response), log);
+        }
+        let Some(site) = self.select(&request) else {
+            let misdirected =
+                Response::text("Misdirected Request\n").status(StatusCode::MISDIRECTED_REQUEST);
+            return (Started::ready(misdirected), log);
         };
         let info = RequestInfo {
             peer: Some(peer),
             secure,
-            request_id: next_request_id(),
+            request_id,
             body_limit: self.settings.body_limit,
             deadline: Some(std::time::Instant::now() + self.settings.request_timeout),
         };
-        start(site.as_ref(), request.map(Body::incoming), info)
+        (start(site.as_ref(), request.map(Body::incoming), info), log)
     }
 }
 
@@ -389,8 +524,14 @@ impl Connection {
         let shared = self.shared.clone();
         let peer = self.peer;
         service_fn(move |request: http::Request<Incoming>| {
-            let started = shared.start(request, peer, secure);
-            async move { Ok::<_, Infallible>(finish(started).await.into_http_response()) }
+            let (started, log) = shared.start(request, peer, secure);
+            async move {
+                let response = finish(started).await;
+                if let Some(log) = log {
+                    log.emit(response.status_code());
+                }
+                Ok::<_, Infallible>(response.into_http_response())
+            }
         })
     }
 

@@ -81,8 +81,18 @@ curl http://127.0.0.1:8080/users/7
   after the write timeout (default 30 s); slow uploads end at the request
   deadline. A body taken with `ctx.take_body()` is not size-limited; the
   handler decides how much to read.
+- Probes: `Server::liveness_path("/livez")` and `readiness_path("/readyz")`
+  (or `[server.health] live`, `ready`) answer GET/HEAD for every host before
+  routing. Readiness turns 503 once shutdown is asked for; with
+  `shutdown_delay` (`[server] shutdown_delay_ms`, default 0) the server keeps
+  accepting that long so a load balancer can stop sending traffic first.
+- Access log: one `tracing` event per request on target `paca::access`
+  (method, path without the query string, version, status, micros, peer,
+  request_id). Paca installs no subscriber; pick one, for example
+  `tracing-subscriber` with JSON output. Captured only when a subscriber
+  wants that target.
 - `paca.toml` (`[server] listen`, `graceful_shutdown_ms`, `max_connections`,
-  `tls_reload_ms`, `[limits] request_body_bytes`, `header_bytes`,
+  `shutdown_delay_ms`, `tls_reload_ms`, `[server.health]`, `[limits] request_body_bytes`, `header_bytes`,
   `header_read_timeout_ms`, `request_timeout_ms`, `write_timeout_ms`);
   unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
