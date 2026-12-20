@@ -131,7 +131,9 @@ containers, Windows, upgrades and rollback.
 
 Examples: `cargo run --example hello` (the ADR example), `realtime`
 (server-sent events with `paca::sse`, uploads streamed to disk with
-`body.chunk()`), `session` (form login, cookie session, middleware).
+`body.chunk()`), `session` (form login, cookie session, middleware), and
+[examples/crud-postgres](examples/crud-postgres) (JSON CRUD on PostgreSQL
+with tokio-postgres; CI runs every route against a real database).
 
 The generated `Cargo.toml` takes Paca from this repository's `dev` branch
 (`--paca-path` points it at a local checkout instead) until the crates are

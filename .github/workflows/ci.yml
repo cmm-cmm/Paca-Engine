@@ -119,6 +119,29 @@ jobs:
           echo "### Dev loop (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' dx.jsonl >> "$GITHUB_STEP_SUMMARY"
 
+  crud-postgres:
+    name: CRUD example on PostgreSQL (ubuntu-latest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/crud-postgres
+      - name: Run every route against PostgreSQL
+        env:
+          DATABASE_URL: host=127.0.0.1 user=postgres password=ci-only dbname=postgres
+        run: examples/crud-postgres/smoke.sh
+
   container:
     name: Container image of a fresh app (ubuntu-latest)
     runs-on: ubuntu-latest

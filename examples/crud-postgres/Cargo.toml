@@ -1,0 +1,16 @@
+[package]
+name = "paca-example-crud"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Paca Engine example: a JSON CRUD API on PostgreSQL"
+license = "MIT"
+
+# Its own workspace: not part of the Paca build.
+[workspace]
+
+[dependencies]
+paca = { package = "paca-sdk", path = "../../crates/paca-sdk" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio-postgres = "0.7"
