@@ -8,8 +8,7 @@ and everything builds into one native executable. No Axum, no Caddy, no
 separate app process (design "phương án C": the app is linked at build time
 and handles requests in the same process).
 
-> **Status: G1 prototype (0.0.1).** HTTP/1.1 only, no TLS, no static files
-> yet. The API follows the ADR *Hợp đồng Core API* and may change while G1/G2
+> **Status: G1 prototype (0.0.1).** HTTP/1.1 only, no TLS yet. The API follows the ADR *Hợp đồng Core API* and may change while G1/G2
 > test it. Not for production.
 
 ## Hello
@@ -57,6 +56,11 @@ curl http://127.0.0.1:8080/users/7
 - `Response` builders (`text`, `html`, `json`, `bytes`, `empty`, redirects,
   `stream`) and `IntoResponse` for common types; `Error` shows its message for
   4xx and only a generic text for 5xx.
+- `App::static_dir("/assets", "./public")`: GET/HEAD, MIME types, ETag and
+  Last-Modified with 304, `index.html` for directories (308 to add the
+  trailing `/`), large files streamed. Refuses `..`, hidden files, `\`, `:`,
+  NUL, Windows device names and symlinks that lead out of the root. An app
+  route under a static prefix stops the server at start-up.
 - Handler panics become 500 without affecting other requests.
 - HTTP/1.1 keep-alive, header read timeout, graceful shutdown on Ctrl+C or
   SIGTERM (drain up to 30 s), several apps by `Host` (421 for others).
@@ -64,8 +68,7 @@ curl http://127.0.0.1:8080/users/7
   request_body_bytes`, `header_read_timeout_ms`); unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
-Not yet: TLS, HTTP/2, static files, streaming limits and timeouts per
-request, middleware and extractors (G3), CLI (G3).
+Not yet: TLS, HTTP/2, Range requests, middleware and extractors (G3), CLI (G3).
 
 ## Layout
 

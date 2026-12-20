@@ -103,6 +103,10 @@ impl<S> Router<S> {
         }
     }
 
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.keys().map(String::as_str)
+    }
+
     pub(crate) fn lookup(&self, path: &str) -> Lookup<'_, S> {
         let Ok(matched) = self.matcher.at(path) else {
             return Lookup::NotFound;

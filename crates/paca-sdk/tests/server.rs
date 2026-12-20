@@ -188,3 +188,31 @@ async fn request_ids_are_unique_and_nonzero() {
     stop.send(()).unwrap();
     task.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn static_file_streams_over_the_wire() {
+    let dir = std::env::temp_dir().join(format!("paca-wire-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data: Vec<u8> = (0..1024 * 1024 + 7).map(|i| (i * 7 % 256) as u8).collect();
+    std::fs::write(dir.join("big.bin"), &data).unwrap();
+    let (addr, stop, task) =
+        start(Server::bind("127.0.0.1:0").mount("x", App::new().static_dir("/f", &dir))).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /f/big.bin HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        s.read_exact(&mut byte).await.unwrap();
+        buf.push(byte[0]);
+    }
+    let head = String::from_utf8(buf).unwrap().to_ascii_lowercase();
+    assert!(head.contains("content-length: 1048583\r\n"), "{head}");
+    let mut body = vec![0u8; data.len()];
+    s.read_exact(&mut body).await.unwrap();
+    assert!(body == data, "streamed bytes differ");
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

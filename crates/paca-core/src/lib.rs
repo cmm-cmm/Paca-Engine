@@ -18,6 +18,7 @@ mod handler;
 mod response;
 mod router;
 mod server;
+mod static_files;
 mod test_client;
 
 pub use app::App;

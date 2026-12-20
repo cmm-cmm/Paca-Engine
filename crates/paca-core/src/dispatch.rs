@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::handler::BoxFuture;
 use crate::response::{IntoResponse, Response};
 use crate::router::{Lookup, Router};
+use crate::static_files::{self, StaticMount};
 use futures_util::FutureExt;
 use http::header::{ALLOW, CONTENT_LENGTH};
 use http::{HeaderValue, Method, StatusCode};
@@ -25,6 +26,7 @@ pub(crate) trait Site: Send + Sync {
 pub(crate) struct AppSite<S> {
     pub state: Arc<S>,
     pub router: Router<S>,
+    pub statics: Vec<StaticMount>,
 }
 
 pub(crate) fn not_found() -> Response {
@@ -36,6 +38,31 @@ impl<S: Send + Sync + 'static> Site for AppSite<S> {
         let path = request.uri().path();
         if !path.starts_with('/') {
             return Dispatched::Ready(Error::bad_request("invalid request path").into_response());
+        }
+        for mount in &self.statics {
+            let Some(rest) = mount.strip(path) else {
+                continue;
+            };
+            let method = request.method().clone();
+            if !static_files::method_allowed(&method) {
+                let allow = HeaderValue::from_static("GET, HEAD, OPTIONS");
+                let response = if method == Method::OPTIONS {
+                    Response::empty().status(StatusCode::NO_CONTENT)
+                } else {
+                    Response::text("Method Not Allowed\n").status(StatusCode::METHOD_NOT_ALLOWED)
+                };
+                return Dispatched::Ready(with_allow(response, &allow));
+            }
+            let rest = rest.to_owned();
+            let query = request.uri().query().map(str::to_owned);
+            let (parts, _body) = request.into_parts();
+            return Dispatched::Pending(Box::pin(static_files::serve(
+                mount.clone(),
+                rest,
+                query,
+                method,
+                parts.headers,
+            )));
         }
         let (endpoint, params) = match self.router.lookup(path) {
             Lookup::Found(endpoint, params) => (endpoint, params),
