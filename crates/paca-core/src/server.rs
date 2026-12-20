@@ -238,12 +238,14 @@ impl Server {
                 "TLS is configured but Paca was built without the `tls` feature",
             ));
         }
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let shared = Arc::new(Shared {
             single: self.sites.len() == 1,
             sites: self.sites,
             settings,
             health: self.health,
             draining: AtomicBool::new(false),
+            stopping: stop_rx,
         });
         let mut http1 = http1::Builder::new();
         http1
@@ -307,6 +309,7 @@ impl Server {
             }
         }
         drop(listener);
+        let _ = stop_tx.send(true);
         #[cfg(feature = "tls")]
         if let Some(reloader) = reloader {
             reloader.abort();
@@ -386,6 +389,10 @@ struct Shared {
     /// Set once shutdown starts: readiness turns to 503 while connections
     /// drain.
     draining: AtomicBool,
+    /// Turns true when the server stops accepting; HTTP/2 connections, which
+    /// manage their own graceful shutdown, listen to it.
+    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
+    stopping: tokio::sync::watch::Receiver<bool>,
 }
 
 /// Built-in probe paths, answered for every host before routing.
@@ -570,9 +577,33 @@ impl Connection {
             builder.timer(TokioTimer::new()).max_header_list_size(
                 u32::try_from(self.shared.settings.header_bytes).unwrap_or(u32::MAX),
             );
-            self.watcher
-                .watch(builder.serve_connection(io, service))
-                .await
+            // HTTP/2 has no idle timeout in Hyper: count requests here and
+            // send GOAWAY (graceful) after a quiet header_read_timeout.
+            // In-flight streams still finish. The watcher only keeps the
+            // server's drain waiting for this connection.
+            let activity = Arc::new(H2Activity::default());
+            let counted = {
+                let activity = activity.clone();
+                service_fn(move |request: http::Request<Incoming>| {
+                    activity.started.fetch_add(1, Ordering::Relaxed);
+                    activity.in_flight.fetch_add(1, Ordering::Relaxed);
+                    let guard = InFlight(activity.clone());
+                    let response = hyper::service::Service::call(&service, request);
+                    async move {
+                        let _guard = guard;
+                        response.await
+                    }
+                })
+            };
+            let _watcher = self.watcher;
+            let connection = builder.serve_connection(io, counted);
+            serve_h2(
+                connection,
+                &activity,
+                self.shared.settings.header_read_timeout,
+                self.shared.stopping.clone(),
+            )
+            .await
         } else {
             self.watcher
                 .watch(self.http1.serve_connection(io, service))
@@ -581,6 +612,82 @@ impl Connection {
         if let Err(error) = result {
             tracing::debug!(%error, peer = %self.peer, "connection ended with an error");
         }
+    }
+}
+
+#[cfg(feature = "tls")]
+#[derive(Default)]
+struct H2Activity {
+    started: AtomicU64,
+    in_flight: AtomicU64,
+}
+
+#[cfg(feature = "tls")]
+struct InFlight(Arc<H2Activity>);
+
+#[cfg(feature = "tls")]
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Drives an HTTP/2 connection, starting a graceful shutdown when the server
+/// stops or when no request started during a whole `idle` window and none is
+/// running.
+#[cfg(feature = "tls")]
+async fn serve_h2<C, E>(
+    connection: C,
+    activity: &H2Activity,
+    idle: Duration,
+    mut stopping: tokio::sync::watch::Receiver<bool>,
+) -> std::result::Result<(), E>
+where
+    C: Future<Output = std::result::Result<(), E>> + GracefulH2,
+{
+    tokio::pin!(connection);
+    let mut seen = activity.started.load(Ordering::Relaxed);
+    let mut closing = false;
+    loop {
+        tokio::select! {
+            result = connection.as_mut() => return result,
+            () = tokio::time::sleep(idle), if !closing => {
+                let now = activity.started.load(Ordering::Relaxed);
+                if now == seen && activity.in_flight.load(Ordering::Relaxed) == 0 {
+                    connection.as_mut().start_graceful();
+                    closing = true;
+                }
+                seen = now;
+            }
+            changed = stopping.changed(), if !closing => {
+                if changed.is_err() || *stopping.borrow() {
+                    connection.as_mut().start_graceful();
+                    closing = true;
+                }
+            }
+        }
+    }
+}
+
+/// `graceful_shutdown` on Hyper's HTTP/2 connection, behind a trait so
+/// `serve_h2` stays generic over the service type.
+#[cfg(feature = "tls")]
+trait GracefulH2 {
+    fn start_graceful(self: std::pin::Pin<&mut Self>);
+}
+
+#[cfg(feature = "tls")]
+impl<I, S, B, E> GracefulH2 for hyper::server::conn::http2::Connection<I, S, E>
+where
+    S: hyper::service::HttpService<Incoming, ResBody = B>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    I: hyper::rt::Read + hyper::rt::Write + Unpin,
+    B: http_body::Body + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    E: hyper::rt::bounds::Http2ServerConnExec<S::Future, B>,
+{
+    fn start_graceful(self: std::pin::Pin<&mut Self>) {
+        self.graceful_shutdown();
     }
 }
 

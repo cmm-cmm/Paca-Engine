@@ -168,3 +168,43 @@ async fn a_bad_pair_at_start_up_is_an_error() {
     let err = server.serve(listener, async {}).await.unwrap_err();
     assert!(err.to_string().contains("do not match"), "{err}");
 }
+
+/// HTTP/2 connections that go quiet are closed (GOAWAY) after the header
+/// read timeout, like idle HTTP/1.1 keep-alive connections.
+#[tokio::test]
+async fn idle_http2_connection_is_closed() {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    let d = dir("h2idle");
+    let cert = issue(&d.0, "site", &["localhost"]);
+    let server = Server::bind("127.0.0.1:0")
+        .tls(d.0.join("site.pem"), d.0.join("site.key"))
+        .header_read_timeout(Duration::from_millis(200))
+        .mount("any", app());
+    let (addr, _stop) = start(server).await;
+    let mut roots = RootCertStore::empty();
+    roots.add(cert).unwrap();
+    let mut config = ClientConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+            .await
+            .unwrap();
+    let conn = tokio::spawn(conn);
+    let request = paca::http::Request::get("https://localhost/")
+        .body(http_body_util::Empty::<paca::bytes::Bytes>::new())
+        .unwrap();
+    assert_eq!(send.send_request(request).await.unwrap().status(), 200);
+    let ended = tokio::time::timeout(Duration::from_secs(3), conn).await;
+    assert!(ended.is_ok(), "idle HTTP/2 connection still open");
+}

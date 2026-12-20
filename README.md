@@ -77,7 +77,7 @@ curl http://127.0.0.1:8080/users/7
   both `Content-Length` and `Transfer-Encoding` the chunked body wins and
   the connection closes, so a request hidden in the body is not served.
 - Slow clients: the header read timeout (default 30 s) also closes idle
-  keep-alive connections; a client that stops reading a response is cut off
+  keep-alive connections (HTTP/2: graceful GOAWAY after a quiet window); a client that stops reading a response is cut off
   after the write timeout (default 30 s); slow uploads end at the request
   deadline. A body taken with `ctx.take_body()` is not size-limited; the
   handler decides how much to read.
