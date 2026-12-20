@@ -118,6 +118,7 @@ async fn conditional_requests_give_304() {
 async fn traversal_hidden_and_device_names_are_404() {
     let s = site("contain");
     let c = client(&s.root);
+    let secret = std::fs::read_to_string(&s.outside).unwrap();
     for path in [
         "/assets/../secret.txt",
         "/assets/%2e%2e/secret.txt",
@@ -134,7 +135,7 @@ async fn traversal_hidden_and_device_names_are_404() {
     ] {
         let r = c.get(path).send().await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
-        assert!(!r.text().contains("outside"), "{path}");
+        assert!(!r.text().contains(&secret), "{path}");
     }
     assert_eq!(
         c.get("/assets/%ff").send().await.status(),
