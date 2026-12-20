@@ -28,3 +28,8 @@ and keep the original copyright and MIT notice.
   (BSD-3-Clause), aws-lc-rs (ISC AND (Apache-2.0 OR ISC)) and aws-lc-sys
   (ISC, Apache-2.0, MIT, BSD-3-Clause, OpenSSL-derived notices). Binary
   releases with TLS must ship these notices; the release audit lists them.
+
+- With the optional `ws` feature (checked 2026-12-20): tokio-tungstenite
+  (MIT), tungstenite (MIT OR Apache-2.0), sha1, digest, rand, getrandom,
+  thiserror, futures-sink and their helpers (MIT OR Apache-2.0),
+  data-encoding (MIT). Off by default.

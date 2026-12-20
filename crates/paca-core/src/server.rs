@@ -33,6 +33,7 @@ pub struct Server {
     settings: Settings,
     tls: Vec<(PathBuf, PathBuf)>,
     health: Health,
+    upgrades: bool,
     sites: Vec<(String, Arc<dyn Site>)>,
     errors: Vec<String>,
 }
@@ -87,6 +88,7 @@ impl Server {
             settings: Settings::default(),
             tls: Vec::new(),
             health: Health::default(),
+            upgrades: false,
             sites: Vec::new(),
             errors: Vec::new(),
         }
@@ -146,6 +148,14 @@ impl Server {
                 .push(format!("probe path {path:?} must start with '/'"));
         }
         path.to_owned()
+    }
+
+    /// Allows HTTP/1.1 protocol upgrades ([`crate::Context::upgrade`]). On
+    /// automatically when an app has a WebSocket route; off otherwise, since
+    /// Hyper then prepares an upgrade slot for every request.
+    pub fn upgrades(mut self, on: bool) -> Self {
+        self.upgrades = on;
+        self
     }
 
     /// Keeps accepting for this long after shutdown is asked for, with
@@ -239,6 +249,7 @@ impl Server {
             ));
         }
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let upgrades = self.upgrades || self.sites.iter().any(|(_, site)| site.needs_upgrades());
         let shared = Arc::new(Shared {
             single: self.sites.len() == 1,
             sites: self.sites,
@@ -246,6 +257,7 @@ impl Server {
             health: self.health,
             draining: AtomicBool::new(false),
             stopping: stop_rx,
+            upgrades,
         });
         LIVE_RELOAD.get_or_init(live_reload_snippet);
         let mut http1 = http1::Builder::new();
@@ -392,8 +404,10 @@ struct Shared {
     draining: AtomicBool,
     /// Turns true when the server stops accepting; HTTP/2 connections, which
     /// manage their own graceful shutdown, listen to it.
-    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
     stopping: tokio::sync::watch::Receiver<bool>,
+    /// HTTP/1.1 protocol upgrades (WebSocket) are on: some mounted app has a
+    /// WebSocket route, or [`Server::upgrades`] turned them on.
+    upgrades: bool,
 }
 
 /// Set by `paca dev` (PACA_DEV_RELOAD): a script added to HTML pages that
@@ -577,7 +591,13 @@ impl Connection {
         let service = self.service(false);
         let stream = StallGuard::new(stream, self.shared.settings.write_timeout);
         let connection = self.http1.serve_connection(TokioIo::new(stream), service);
-        if let Err(error) = self.watcher.watch(connection).await {
+        let result = if self.shared.upgrades {
+            let _watcher = self.watcher;
+            serve_h1(connection.with_upgrades(), self.shared.stopping.clone()).await
+        } else {
+            self.watcher.watch(connection).await
+        };
+        if let Err(error) = result {
             tracing::debug!(%error, peer = %self.peer, "connection ended with an error");
         }
     }
@@ -635,6 +655,10 @@ impl Connection {
                 self.shared.stopping.clone(),
             )
             .await
+        } else if self.shared.upgrades {
+            let _watcher = self.watcher;
+            let connection = self.http1.serve_connection(io, service).with_upgrades();
+            serve_h1(connection, self.shared.stopping.clone()).await
         } else {
             self.watcher
                 .watch(self.http1.serve_connection(io, service))
@@ -700,11 +724,52 @@ where
     }
 }
 
-/// `graceful_shutdown` on Hyper's HTTP/2 connection, behind a trait so
-/// `serve_h2` stays generic over the service type.
-#[cfg(feature = "tls")]
+/// Drives an HTTP/1.1 connection that allows protocol upgrades
+/// (WebSocket), starting a graceful shutdown when the server stops. Hyper's
+/// graceful watcher does not take upgradeable connections, hence this loop.
+/// Idle keep-alive connections are closed by the header read timeout.
+async fn serve_h1<C, E>(
+    connection: C,
+    mut stopping: tokio::sync::watch::Receiver<bool>,
+) -> std::result::Result<(), E>
+where
+    C: Future<Output = std::result::Result<(), E>> + GracefulH2,
+{
+    tokio::pin!(connection);
+    if *stopping.borrow() {
+        connection.as_mut().start_graceful();
+        return connection.await;
+    }
+    loop {
+        tokio::select! {
+            result = connection.as_mut() => return result,
+            changed = stopping.changed() => {
+                if changed.is_err() || *stopping.borrow() {
+                    connection.as_mut().start_graceful();
+                    return connection.await;
+                }
+            }
+        }
+    }
+}
+
+/// `graceful_shutdown` on Hyper's connections, behind a trait so the
+/// drivers stay generic over the service type.
 trait GracefulH2 {
     fn start_graceful(self: std::pin::Pin<&mut Self>);
+}
+
+impl<I, S, B> GracefulH2 for hyper::server::conn::http1::UpgradeableConnection<I, S>
+where
+    S: hyper::service::HttpService<Incoming, ResBody = B>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    B: http_body::Body + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    fn start_graceful(self: std::pin::Pin<&mut Self>) {
+        self.graceful_shutdown();
+    }
 }
 
 #[cfg(feature = "tls")]

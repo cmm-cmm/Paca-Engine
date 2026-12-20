@@ -42,7 +42,7 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Test with TLS and HTTP/2
+      - name: Test with all features (TLS, HTTP/2, WebSocket)
         run: cargo test --locked --all-features
 
       - name: Benches compile

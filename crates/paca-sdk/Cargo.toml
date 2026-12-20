@@ -18,6 +18,7 @@ json = ["paca-core/json"]
 query = ["paca-core/query"]
 form = ["paca-core/form"]
 tls = ["paca-core/tls"]
+ws = ["paca-core/ws"]
 
 [dependencies]
 paca-core = { path = "../paca-core", version = "0.0.1", default-features = false }
@@ -34,6 +35,12 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen.workspace = true
 tokio-rustls.workspace = true
 tracing = "0.1"
+tokio-tungstenite.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[[test]]
+name = "ws"
+required-features = ["ws"]
 
 [[test]]
 name = "tls"

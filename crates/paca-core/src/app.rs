@@ -21,6 +21,7 @@ pub struct App<S = ()> {
     middleware: Vec<Mw<S>>,
     statics: Vec<PendingMount>,
     errors: Vec<String>,
+    upgrades: bool,
 }
 
 /// A route waiting for the app's middleware, known only at mount time.
@@ -57,6 +58,7 @@ pub struct Group<S = ()> {
     middleware: Vec<Mw<S>>,
     routes: Vec<PendingRoute<S>>,
     errors: Vec<String>,
+    upgrades: bool,
 }
 
 impl<S: Send + Sync + 'static> Group<S> {
@@ -74,6 +76,7 @@ impl<S: Send + Sync + 'static> Group<S> {
             middleware: Vec::new(),
             routes: Vec::new(),
             errors,
+            upgrades: false,
         }
     }
 
@@ -86,6 +89,20 @@ impl<S: Send + Sync + 'static> Group<S> {
             chain: Vec::new(),
         });
         self
+    }
+
+    /// A WebSocket endpoint under the group prefix; see [`App::websocket`].
+    #[cfg(feature = "ws")]
+    pub fn websocket<F, Fut>(mut self, path: &str, on_open: F) -> Self
+    where
+        F: Fn(crate::ws::WebSocket, Context<S>) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.upgrades = true;
+        self.get(path, move |ctx: Context<S>| {
+            let on_open = on_open.clone();
+            async move { crate::ws::accept(ctx, on_open) }
+        })
     }
 
     /// Middleware for every route of this group (and its inner groups),
@@ -135,8 +152,10 @@ impl<S: Send + Sync + 'static> Group<S> {
             middleware,
             routes,
             errors,
+            upgrades,
         } = group;
         self.errors.extend(errors);
+        self.upgrades |= upgrades;
         for mut route in routes {
             let mut chain = middleware.clone();
             chain.append(&mut route.chain);
@@ -173,7 +192,31 @@ impl<S: Send + Sync + 'static> App<S> {
             middleware: Vec::new(),
             statics: Vec::new(),
             errors: Vec::new(),
+            upgrades: false,
         }
+    }
+
+    /// A WebSocket endpoint at `path` (GET): `on_open` runs with the socket
+    /// and the request's context once the handshake is done. App and group
+    /// middleware run before the handshake, so they can refuse it.
+    #[cfg(feature = "ws")]
+    pub fn websocket<F, Fut>(mut self, path: &str, on_open: F) -> Self
+    where
+        F: Fn(crate::ws::WebSocket, Context<S>) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.upgrades = true;
+        self.get(path, move |ctx: Context<S>| {
+            let on_open = on_open.clone();
+            async move { crate::ws::accept(ctx, on_open) }
+        })
+    }
+
+    /// Marks the app as switching protocols on some route (WebSocket), so
+    /// the server allows HTTP/1.1 upgrades. `ws` routes do this themselves.
+    pub fn allow_upgrades(mut self) -> Self {
+        self.upgrades = true;
+        self
     }
 
     /// Registers `handler` for `method` on `path` (`/users/{id}`, `/files/{*rest}`).
@@ -235,8 +278,10 @@ impl<S: Send + Sync + 'static> App<S> {
             middleware,
             routes,
             errors,
+            upgrades,
         } = group;
         self.errors.extend(errors);
+        self.upgrades |= upgrades;
         for mut route in routes {
             let mut chain = middleware.clone();
             chain.append(&mut route.chain);
@@ -318,6 +363,7 @@ impl<S: Send + Sync + 'static> App<S> {
             router,
             statics,
             middleware: (!self.middleware.is_empty()).then(|| self.middleware.into()),
+            upgrades: self.upgrades,
         }))
     }
 }

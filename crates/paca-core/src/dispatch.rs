@@ -22,6 +22,10 @@ pub(crate) enum Dispatched {
 
 pub(crate) trait Site: Send + Sync {
     fn dispatch(&self, request: http::Request<Body>, info: RequestInfo) -> Dispatched;
+    /// The app has routes that switch protocols (WebSocket).
+    fn needs_upgrades(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct AppSite<S> {
@@ -30,6 +34,7 @@ pub(crate) struct AppSite<S> {
     pub statics: Vec<StaticMount>,
     /// App-wide middleware, also run around the router's own answers.
     pub middleware: Option<Arc<[Mw<S>]>>,
+    pub upgrades: bool,
 }
 
 pub(crate) fn not_found() -> Response {
@@ -37,6 +42,10 @@ pub(crate) fn not_found() -> Response {
 }
 
 impl<S: Send + Sync + 'static> Site for AppSite<S> {
+    fn needs_upgrades(&self) -> bool {
+        self.upgrades
+    }
+
     fn dispatch(&self, request: http::Request<Body>, info: RequestInfo) -> Dispatched {
         let path = request.uri().path();
         if !path.starts_with('/') {

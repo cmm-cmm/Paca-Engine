@@ -25,6 +25,9 @@ mod static_files;
 mod test_client;
 #[cfg(feature = "tls")]
 mod tls;
+mod upgrade;
+#[cfg(feature = "ws")]
+pub mod ws;
 
 pub use app::{App, Group};
 pub use body::{Body, BoxError, ResponseBody};
@@ -35,6 +38,7 @@ pub use middleware::Next;
 pub use response::{IntoResponse, Response};
 pub use server::Server;
 pub use test_client::{TestClient, TestRequest, TestResponse};
+pub use upgrade::{Upgrade, Upgraded};
 
 /// Runs blocking or CPU-heavy work on Tokio's blocking pool, off the request threads.
 pub use tokio::task::spawn_blocking;

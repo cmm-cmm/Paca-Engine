@@ -232,6 +232,19 @@ impl<S> Context<S> {
         self.parts.extensions.insert(value)
     }
 
+    /// Takes the connection's upgrade slot, for a handler that answers
+    /// `101 Switching Protocols`. Await the result after returning the
+    /// response (usually in a spawned task). Errors when the request cannot
+    /// upgrade: HTTP/2, an in-process test, or a server without upgrades
+    /// (see `Server::upgrades`; WebSocket routes turn them on).
+    pub fn upgrade(&mut self) -> Result<crate::upgrade::Upgrade> {
+        self.parts
+            .extensions
+            .remove::<hyper::upgrade::OnUpgrade>()
+            .map(crate::upgrade::Upgrade)
+            .ok_or_else(|| Error::bad_request("this request cannot switch protocols"))
+    }
+
     /// The raw query string, without `?`.
     pub fn query_str(&self) -> Option<&str> {
         self.parts.uri.query()

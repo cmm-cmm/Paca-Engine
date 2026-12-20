@@ -172,6 +172,24 @@ let app = App::new()
   `form::<T>()` (feature `form`, default). Wrong input is 400, wrong
   content type 415; the body is still read once.
 
+## WebSocket (feature `ws`)
+
+```rust
+let app = App::new().websocket("/echo", |mut socket, _ctx| async move {
+    while let Some(Ok(message)) = socket.recv().await {
+        if socket.send(message).await.is_err() { break; }
+    }
+});
+```
+
+HTTP/1.1 upgrade with tokio-tungstenite; off by default. App and group
+middleware run before the handshake, so they can refuse it. Messages are
+capped at 16 MiB. The socket runs in its own task, outside the request
+deadline. HTTP/1.1 upgrades are switched on only when an app has a
+WebSocket route (or `Server::upgrades(true)`), because Hyper otherwise
+prepares an upgrade slot for every request. `ctx.upgrade()` gives the raw
+connection for other protocols. Not yet: WebSocket over HTTP/2.
+
 ## HTTPS and HTTP/2 (feature `tls`)
 
 ```toml
