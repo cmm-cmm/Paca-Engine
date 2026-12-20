@@ -18,6 +18,8 @@ pub(crate) struct Settings {
     pub header_bytes: usize,
     /// How often TLS files are checked for changes; zero turns it off.
     pub tls_reload: Duration,
+    /// How long a write may wait on a client that stopped reading.
+    pub write_timeout: Duration,
 }
 
 impl Default for Settings {
@@ -30,6 +32,7 @@ impl Default for Settings {
             max_connections: 1024,
             header_bytes: 64 * 1024,
             tls_reload: Duration::from_secs(10),
+            write_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -82,6 +85,7 @@ struct LimitsSection {
     header_read_timeout_ms: Option<u64>,
     request_timeout_ms: Option<u64>,
     header_bytes: Option<usize>,
+    write_timeout_ms: Option<u64>,
 }
 
 pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
@@ -110,6 +114,14 @@ pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
             ));
         }
         settings.request_timeout = Duration::from_millis(ms);
+    }
+    if let Some(ms) = file.limits.write_timeout_ms {
+        if ms == 0 {
+            return Err(Error::internal(
+                "invalid configuration: limits.write_timeout_ms must be > 0",
+            ));
+        }
+        settings.write_timeout = Duration::from_millis(ms);
     }
     if let Some(bytes) = file.limits.header_bytes {
         if bytes < 8192 {

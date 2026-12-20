@@ -159,4 +159,51 @@ fn header_bytes_from_paca_toml() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("at least 8192"), "{err}");
+    assert!(Server::from_toml(&format!("{base}write_timeout_ms = 5000\n")).is_ok());
+    let err = Server::from_toml(&format!("{base}write_timeout_ms = 0\n"))
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("write_timeout_ms"), "{err}");
+}
+
+/// The header read timeout also closes keep-alive connections that sit idle
+/// between requests.
+#[tokio::test]
+async fn idle_keep_alive_connection_is_closed() {
+    let (addr, _stop) = start(app().header_read_timeout(Duration::from_millis(200))).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 4096];
+    assert!(s.read(&mut buf).await.unwrap() > 0);
+    let next = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await;
+    assert!(matches!(next, Ok(Ok(0))), "{next:?}");
+}
+
+/// A client that stops reading a large response is cut off after the write
+/// timeout instead of holding the connection forever.
+#[tokio::test]
+async fn client_that_stops_reading_is_cut_off() {
+    const SIZE: usize = 64 << 20;
+    let big = App::new().get("/", |_c: Context| async {
+        paca::Response::bytes(vec![0u8; SIZE])
+    });
+    let server = Server::bind("127.0.0.1:0")
+        .write_timeout(Duration::from_millis(300))
+        .mount("x", big);
+    let (addr, _stop) = start(server).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut out = Vec::new();
+    let drained = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut out)).await;
+    assert!(drained.is_ok(), "connection still open");
+    assert!(
+        out.len() < SIZE,
+        "whole response arrived ({} bytes)",
+        out.len()
+    );
 }

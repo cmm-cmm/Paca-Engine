@@ -7,6 +7,7 @@ use crate::context::{RequestInfo, request_host};
 use crate::dispatch::{Site, Started, finish, start};
 use crate::error::{Error, Result};
 use crate::response::Response;
+use crate::stall::StallGuard;
 use http::StatusCode;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -114,6 +115,13 @@ impl Server {
     /// 64 KiB, at least 8 KiB); larger heads get 431.
     pub fn header_bytes(mut self, bytes: usize) -> Self {
         self.settings.header_bytes = bytes.max(8192);
+        self
+    }
+
+    /// How long a response write may wait for a client that stopped reading
+    /// before the connection is closed (default 30 s).
+    pub fn write_timeout(mut self, timeout: Duration) -> Self {
+        self.settings.write_timeout = timeout.max(Duration::from_millis(1));
         self
     }
 
@@ -388,6 +396,7 @@ impl Connection {
 
     async fn serve_plain(self, stream: tokio::net::TcpStream) {
         let service = self.service(false);
+        let stream = StallGuard::new(stream, self.shared.settings.write_timeout);
         let connection = self.http1.serve_connection(TokioIo::new(stream), service);
         if let Err(error) = self.watcher.watch(connection).await {
             tracing::debug!(%error, peer = %self.peer, "connection ended with an error");
@@ -398,7 +407,7 @@ impl Connection {
     async fn serve_tls(self, stream: tokio::net::TcpStream, acceptor: tokio_rustls::TlsAcceptor) {
         let handshake = tokio::time::timeout(
             self.shared.settings.header_read_timeout,
-            acceptor.accept(stream),
+            acceptor.accept(StallGuard::new(stream, self.shared.settings.write_timeout)),
         );
         let stream = match handshake.await {
             Ok(Ok(stream)) => stream,

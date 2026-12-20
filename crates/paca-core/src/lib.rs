@@ -18,6 +18,7 @@ mod handler;
 mod response;
 mod router;
 mod server;
+mod stall;
 mod static_files;
 mod test_client;
 #[cfg(feature = "tls")]

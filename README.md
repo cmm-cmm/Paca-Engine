@@ -76,9 +76,15 @@ curl http://127.0.0.1:8080/users/7
   chunk sizes) gets 400 or a closed connection, never a handler call; with
   both `Content-Length` and `Transfer-Encoding` the chunked body wins and
   the connection closes, so a request hidden in the body is not served.
+- Slow clients: the header read timeout (default 30 s) also closes idle
+  keep-alive connections; a client that stops reading a response is cut off
+  after the write timeout (default 30 s); slow uploads end at the request
+  deadline. A body taken with `ctx.take_body()` is not size-limited; the
+  handler decides how much to read.
 - `paca.toml` (`[server] listen`, `graceful_shutdown_ms`, `max_connections`,
-  `[limits] request_body_bytes`, `header_bytes`, `header_read_timeout_ms`,
-  `request_timeout_ms`); unknown keys are errors.
+  `tls_reload_ms`, `[limits] request_body_bytes`, `header_bytes`,
+  `header_read_timeout_ms`, `request_timeout_ms`, `write_timeout_ms`);
+  unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
 ## HTTPS and HTTP/2 (feature `tls`)
