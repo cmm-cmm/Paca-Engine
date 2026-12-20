@@ -102,6 +102,20 @@ impl Server {
         self
     }
 
+    /// Longest the server waits for a request's headers (default 30 s); a
+    /// slow client is then disconnected. Also bounds the TLS handshake.
+    pub fn header_read_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.settings.header_read_timeout = timeout;
+        self
+    }
+
+    /// Largest request head (request line and headers) in bytes (default
+    /// 64 KiB, at least 8 KiB); larger heads get 431.
+    pub fn header_bytes(mut self, bytes: usize) -> Self {
+        self.settings.header_bytes = bytes.max(8192);
+        self
+    }
+
     /// Serves HTTPS with this PEM certificate chain and private key; HTTP/2
     /// and HTTP/1.1 are offered by ALPN. Needs the `tls` feature.
     pub fn tls(mut self, cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> Self {
@@ -169,7 +183,8 @@ impl Server {
         http1
             .keep_alive(true)
             .timer(TokioTimer::new())
-            .header_read_timeout(settings.header_read_timeout);
+            .header_read_timeout(settings.header_read_timeout)
+            .max_buf_size(settings.header_bytes);
         let graceful = GracefulShutdown::new();
         let slots = Arc::new(tokio::sync::Semaphore::new(settings.max_connections));
         tokio::pin!(shutdown);
@@ -364,7 +379,9 @@ impl Connection {
         let result = if h2 {
             let mut builder =
                 hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new());
-            builder.timer(TokioTimer::new());
+            builder.timer(TokioTimer::new()).max_header_list_size(
+                u32::try_from(self.shared.settings.header_bytes).unwrap_or(u32::MAX),
+            );
             self.watcher
                 .watch(builder.serve_connection(io, service))
                 .await

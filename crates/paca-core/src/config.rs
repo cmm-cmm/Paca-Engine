@@ -15,6 +15,7 @@ pub(crate) struct Settings {
     pub header_read_timeout: Duration,
     pub request_timeout: Duration,
     pub max_connections: usize,
+    pub header_bytes: usize,
 }
 
 impl Default for Settings {
@@ -25,6 +26,7 @@ impl Default for Settings {
             header_read_timeout: Duration::from_secs(30),
             request_timeout: Duration::from_secs(30),
             max_connections: 1024,
+            header_bytes: 64 * 1024,
         }
     }
 }
@@ -67,6 +69,7 @@ struct LimitsSection {
     request_body_bytes: Option<usize>,
     header_read_timeout_ms: Option<u64>,
     request_timeout_ms: Option<u64>,
+    header_bytes: Option<usize>,
 }
 
 pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
@@ -95,6 +98,14 @@ pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
             ));
         }
         settings.request_timeout = Duration::from_millis(ms);
+    }
+    if let Some(bytes) = file.limits.header_bytes {
+        if bytes < 8192 {
+            return Err(Error::internal(
+                "invalid configuration: limits.header_bytes must be at least 8192",
+            ));
+        }
+        settings.header_bytes = bytes;
     }
     if let Some(n) = file.server.max_connections {
         if n == 0 {

@@ -70,8 +70,14 @@ curl http://127.0.0.1:8080/users/7
 - Request deadline (default 30 s): past it the handler is dropped and the
   client gets 503; `ctx.deadline()` tells the handler. Connection limit
   (default 1024): at the limit the server stops accepting until one closes.
+- Request head cap (default 64 KiB, minimum 8 KiB): larger heads get 431
+  on HTTP/1.1 and are refused on HTTP/2. Broken or hostile HTTP/1.1
+  (bad request line, bad header names, conflicting `Content-Length`, bad
+  chunk sizes) gets 400 or a closed connection, never a handler call; with
+  both `Content-Length` and `Transfer-Encoding` the chunked body wins and
+  the connection closes, so a request hidden in the body is not served.
 - `paca.toml` (`[server] listen`, `graceful_shutdown_ms`, `max_connections`,
-  `[limits] request_body_bytes`, `header_read_timeout_ms`,
+  `[limits] request_body_bytes`, `header_bytes`, `header_read_timeout_ms`,
   `request_timeout_ms`); unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
