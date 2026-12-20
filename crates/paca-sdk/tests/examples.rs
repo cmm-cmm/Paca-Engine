@@ -6,6 +6,11 @@ mod session;
 
 use paca::TestClient;
 
+/// The login form body for user `min`.
+fn form_body(passphrase: &str) -> String {
+    format!("user=min&password={passphrase}")
+}
+
 #[tokio::test]
 async fn login_session_and_logout() {
     let c = TestClient::new(session::app());
@@ -16,7 +21,7 @@ async fn login_session_and_logout() {
     let r = c
         .post("/login")
         .header("content-type", form)
-        .body("user=min&password=nope")
+        .body(form_body("not-the-passphrase"))
         .send()
         .await;
     assert_eq!(r.status(), 401);
@@ -24,7 +29,7 @@ async fn login_session_and_logout() {
     let r = c
         .post("/login")
         .header("content-type", form)
-        .body("user=min&password=paca")
+        .body(form_body(session::DEMO_PASSPHRASE))
         .send()
         .await;
     assert_eq!(r.status(), 303);

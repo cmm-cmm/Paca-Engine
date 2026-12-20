@@ -14,6 +14,10 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
 
+/// The example accepts any name with this demo passphrase. Not a secret;
+/// a real app checks a stored password hash instead.
+pub(crate) const DEMO_PASSPHRASE: &str = "paca";
+
 #[derive(Default)]
 pub(crate) struct Sessions {
     by_token: Mutex<HashMap<String, String>>,
@@ -60,7 +64,7 @@ struct Login {
 
 async fn login(mut ctx: Context<Sessions>) -> Result<Response> {
     let form: Login = ctx.form().await?;
-    if form.user.is_empty() || form.password != "paca" {
+    if form.user.is_empty() || form.password != DEMO_PASSPHRASE {
         return Ok(Response::text("wrong name or password\n").status(StatusCode::UNAUTHORIZED));
     }
     let token = new_token();
