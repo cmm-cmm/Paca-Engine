@@ -1,0 +1,5 @@
+# Pinned so CI, benchmarks and local builds use the same compiler.
+# rustup installs it per user on first use; no admin rights needed.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]

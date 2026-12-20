@@ -1,0 +1,23 @@
+error[E0631]: type mismatch in function arguments
+ --> tests/ui/handler_wrong_argument.rs:8:33
+  |
+3 | async fn takes_string(_s: String) -> &'static str {
+  | ------------------------------------------------- found signature defined here
+...
+8 |     let _ = App::new().get("/", takes_string);
+  |                        ---      ^^^^^^^^^^^^ expected due to this
+  |                        |
+  |                        required by a bound introduced by this call
+  |
+  = note: expected function signature `fn(paca::Context) -> _`
+             found function signature `fn(std::string::String) -> _`
+  = note: required for `fn(std::string::String) -> impl Future<Output = &'static str> {takes_string}` to implement `Handler<()>`
+note: required by a bound in `App::<S>::get`
+ --> $WORKSPACE/crates/paca-core/src/app.rs
+  |
+  |     pub fn get<H: Handler<S>>(self, path: &str, handler: H) -> Self {
+  |                   ^^^^^^^^^^ required by this bound in `App::<S>::get`
+help: consider wrapping the function in a closure
+  |
+8 |     let _ = App::new().get("/", |arg0: paca::Context| takes_string(/* std::string::String */));
+  |                                 +++++++++++++++++++++             +++++++++++++++++++++++++++

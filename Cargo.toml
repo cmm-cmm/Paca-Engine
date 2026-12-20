@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/paca-core", "crates/paca-sdk", "crates/paca-cli", "crates/paca-service"]
+exclude = ["benchmarks/servers"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/cmm-cmm/Paca-Engine"
+homepage = "https://konexforge.com"
+authors = ["KonexForge"]
+
+[workspace.dependencies]
+bytes = "1"
+form_urlencoded = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-graceful", "http1"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
+matchit = "0.8"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "signal", "macros", "sync", "fs", "io-util"] }
+toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
+tracing = "0.1"

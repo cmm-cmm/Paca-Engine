@@ -1,0 +1,20 @@
+[package]
+name = "paca-service"
+description = "Paca Engine: run an app as a Windows service (plain run elsewhere)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+paca-core = { path = "../paca-core", version = "0.0.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+tokio = { workspace = true }
+windows-service = "0.8"
+
+[dev-dependencies]
+tokio = { workspace = true }

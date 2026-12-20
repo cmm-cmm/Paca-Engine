@@ -1,0 +1,279 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the compiler; rustup installs it here.
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (all features)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Clippy (no default features)
+        run: cargo clippy --all-targets -p paca-core --no-default-features --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Test with all features (TLS, HTTP/2, WebSocket)
+        run: cargo test --locked --all-features
+
+      - name: Benches compile
+        run: cargo bench --no-run --locked
+
+      - name: Docs build without warnings
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: No Axum, Tower or Caddy in the Paca dependency tree
+        shell: bash
+        run: |
+          if cargo tree -p paca-sdk -e normal --prefix none | grep -Ei '^(axum|tower|caddy)'; then
+            echo "Paca must not depend on Axum/Tower (doc 03, G1)"; exit 1
+          fi
+
+  scaffold:
+    name: paca init / check / build / run (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      - name: Scaffold, check, build and smoke-test a fresh app
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACA="$GITHUB_WORKSPACE/target/debug/paca"
+          SITE="$RUNNER_TEMP/site"
+          "$PACA" init "$SITE" --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
+          cd "$SITE"
+          "$PACA" check
+          "$PACA" build
+          ./target/release/site &
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          curl -sf http://127.0.0.1:8080/ | grep -q "<h1>Paca Engine</h1>"
+          curl -sf "http://127.0.0.1:8080/api/hello?name=CI" | grep -q "Hello, CI!"
+          curl -sf http://127.0.0.1:8080/static/style.css | grep -q "font-family"
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill %1; fi
+          # Release archive: unpack elsewhere and run from there.
+          "$PACA" package
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          # Windows: the system's bsdtar reads zip; Git Bash's GNU tar does not.
+          if [ "$RUNNER_OS" = "Windows" ]; then ARCHIVE=$(ls dist/*.zip); TAR=/c/Windows/System32/tar.exe; else ARCHIVE=$(ls dist/*.tar.gz); TAR=tar; fi
+          "$TAR" -x -f "$ARCHIVE" -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP/unpacked"/site-*
+          ls
+          ./site &
+          UNPACKED_PID=$!
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          curl -sf http://127.0.0.1:8080/ | grep -q "<h1>Paca Engine</h1>"
+          test -f deploy/app.service && test -f deploy/windows-service.ps1
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill "$UNPACKED_PID"; fi
+          "$PACA" init "$RUNNER_TEMP/ssr" --template ssr --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
+          cd "$RUNNER_TEMP/ssr"
+          "$PACA" check
+      - name: Windows service from the generated script (install, serve, remove)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $site = Join-Path $env:RUNNER_TEMP "site"
+          $svc = Join-Path $env:RUNNER_TEMP "svc"
+          New-Item -ItemType Directory -Force $svc | Out-Null
+          Copy-Item "$site\target\release\site.exe", "$site\paca.toml" $svc
+          Copy-Item -Recurse "$site\public" $svc
+          & "$site\deploy\windows-service.ps1" -Dir $svc
+          $ready = $false
+          for ($i = 0; $i -lt 75; $i++) {
+            try { Invoke-WebRequest http://127.0.0.1:8080/readyz -UseBasicParsing | Out-Null; $ready = $true; break }
+            catch { Start-Sleep -Milliseconds 200 }
+          }
+          if (-not $ready) { sc.exe query site; throw "service never became ready" }
+          $page = (Invoke-WebRequest http://127.0.0.1:8080/ -UseBasicParsing).Content
+          if ($page -notmatch "<h1>Paca Engine</h1>") { throw "index page not served from the service folder" }
+          $api = (Invoke-WebRequest "http://127.0.0.1:8080/api/hello?name=svc" -UseBasicParsing).Content
+          if ($api -notmatch "Hello, svc!") { throw "API answered: $api" }
+          & "$site\deploy\windows-service.ps1" -Remove
+      - name: Windows service stop drains a request in flight
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p paca-service --example service-demo
+          $exe = "$env:GITHUB_WORKSPACE\target\release\examples\service-demo.exe"
+          sc.exe create PacaDemo binPath= "`"$exe`""
+          sc.exe start PacaDemo
+          for ($i = 0; $i -lt 75; $i++) {
+            try { Invoke-WebRequest http://127.0.0.1:18095/ -UseBasicParsing | Out-Null; break }
+            catch { Start-Sleep -Milliseconds 200 }
+          }
+          $job = Start-Job { (Invoke-WebRequest http://127.0.0.1:18095/slow -UseBasicParsing).Content }
+          Start-Sleep -Milliseconds 700
+          sc.exe stop PacaDemo
+          $out = Receive-Job -Wait -AutoRemoveJob $job
+          if ($out -ne "slow done") { throw "request in flight was cut: '$out'" }
+          for ($i = 0; $i -lt 50; $i++) {
+            if ((sc.exe query PacaDemo | Out-String) -match "STOPPED") { break }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not ((sc.exe query PacaDemo | Out-String) -match "STOPPED")) { throw "service did not stop" }
+          sc.exe delete PacaDemo
+
+  browser:
+    name: Headless Chrome checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the browser example and the CLI
+        run: |
+          cargo build --locked --release --example browser --features ws
+          cargo build --locked -p paca-cli
+      - name: CSS, fetch, form POST, SSE and WebSocket in Chrome
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          PACA_LISTEN=127.0.0.1:18100 target/release/examples/browser &
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:18100/ >/dev/null && break; sleep 0.2; done
+          "$PY" tests/browser/check.py http://127.0.0.1:18100/ css=ok fetch=ok form=ok sse=ok ws=ok
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM browser.exe; else kill %1; fi
+      - name: A fresh paca init site in Chrome
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          SITE="$RUNNER_TEMP/site"
+          target/debug/paca init "$SITE" --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
+          cd "$SITE"
+          cargo build --release
+          ./target/release/site &
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          "$PY" "$GITHUB_WORKSPACE/tests/browser/check.py" http://127.0.0.1:8080/ "greeting=Hello, Paca!"
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill %1; fi
+
+  dx:
+    name: Dev loop timings (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      # Measures, does not gate: shared CI runners are noisy. Targets (doc 03
+      # G3): static <= 300 ms, template <= 500 ms, small Rust edit <= 5 s,
+      # medium (300-route module) <= 15 s.
+      - name: 20 edits per class with paca dev
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" benchmarks/dx_loop.py "$GITHUB_WORKSPACE/target/debug/paca" \
+            "$GITHUB_WORKSPACE/crates/paca-sdk" "$RUNNER_TEMP/dx" 20 | tee dx.jsonl
+          echo "### Dev loop (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' dx.jsonl >> "$GITHUB_STEP_SUMMARY"
+
+  crud-postgres:
+    name: CRUD example on PostgreSQL (ubuntu-latest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Throwaway database inside the job: no password needed.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/crud-postgres
+      - name: Run every route against PostgreSQL
+        env:
+          DATABASE_URL: host=127.0.0.1 user=postgres dbname=postgres
+        run: examples/crud-postgres/smoke.sh
+
+  container:
+    name: Container image of a fresh app (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      - name: Build and run the generated Dockerfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          CTX="$RUNNER_TEMP/ctx"
+          mkdir -p "$CTX"
+          cp -r Cargo.toml crates "$CTX/"
+          target/debug/paca init "$CTX/site" --paca-path ../crates/paca-sdk
+          docker build -t paca-site --build-arg APP_DIR=site -f "$CTX/site/Dockerfile" "$CTX"
+          docker run -d --name paca-site -p 8080:8080 paca-site
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          curl -sf "http://127.0.0.1:8080/api/hello?name=container" | grep -q "Hello, container!"
+          curl -sf http://127.0.0.1:8080/static/app.js | grep -q fetch
+          docker stop -t 10 paca-site
+          docker logs paca-site
+
+  bench-servers:
+    name: Comparison servers build (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benchmarks/servers
+      - name: Build Hyper, Axum and Paca comparison servers
+        run: cargo build --release --manifest-path benchmarks/servers/Cargo.toml

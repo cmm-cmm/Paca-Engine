@@ -1,0 +1,62 @@
+[package]
+name = "paca-sdk"
+description = "Paca Engine SDK: write native Rust web apps with `use paca::...`"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lib]
+name = "paca"
+
+[features]
+default = ["json", "query", "form"]
+json = ["paca-core/json"]
+query = ["paca-core/query"]
+form = ["paca-core/form"]
+tls = ["paca-core/tls"]
+ws = ["paca-core/ws"]
+# paca::service::run: a Windows service on Windows, Server::run elsewhere.
+service = ["dep:paca-service"]
+
+[dependencies]
+paca-core = { path = "../paca-core", version = "0.0.1", default-features = false }
+paca-service = { path = "../paca-service", version = "0.0.1", optional = true }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+trybuild = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen.workspace = true
+tokio-rustls.workspace = true
+tracing = "0.1"
+tokio-tungstenite.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[[example]]
+name = "browser"
+required-features = ["ws"]
+
+[[test]]
+name = "ws"
+required-features = ["ws"]
+
+[[test]]
+name = "tls"
+required-features = ["tls"]
+
+[[test]]
+name = "tls_certs"
+required-features = ["tls"]
+
+[[bench]]
+name = "dispatch"
+harness = false
