@@ -15,6 +15,7 @@ mod context;
 mod dispatch;
 mod error;
 mod handler;
+mod middleware;
 mod response;
 mod router;
 mod server;
@@ -24,11 +25,12 @@ mod test_client;
 #[cfg(feature = "tls")]
 mod tls;
 
-pub use app::App;
+pub use app::{App, Group};
 pub use body::{Body, BoxError, ResponseBody};
 pub use context::Context;
 pub use error::{Error, Result};
 pub use handler::Handler;
+pub use middleware::Next;
 pub use response::{IntoResponse, Response};
 pub use server::Server;
 pub use test_client::{TestClient, TestRequest, TestResponse};

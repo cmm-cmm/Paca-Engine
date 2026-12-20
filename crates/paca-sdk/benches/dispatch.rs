@@ -6,7 +6,7 @@
 //! Numbers include TestClient's request building and body collection, so
 //! compare runs with each other, not with load tests.
 
-use paca::{App, Context, Response, TestClient};
+use paca::{App, Context, Next, Response, TestClient};
 use std::time::Instant;
 
 async fn hello(_: Context) -> &'static str {
@@ -21,11 +21,18 @@ async fn json(_: Context) -> Response {
     Response::json(&paca::serde_json::json!({"message": "Hello, World!", "id": 42, "ok": true}))
 }
 
+async fn pass(ctx: Context, next: Next) -> Response {
+    next.run(ctx).await
+}
+
 fn app() -> App {
     let mut app = App::new()
         .get("/", hello)
         .get("/users/{id}", user)
-        .get("/json", json);
+        .get("/json", json)
+        .group("/mw", |g| {
+            g.middleware(pass).middleware(pass).get("/", hello)
+        });
     // A realistic table: 50 more routes around the measured ones.
     for i in 0..50 {
         app = app
@@ -41,12 +48,13 @@ fn main() {
         .build()
         .unwrap();
     let client = TestClient::new(app());
-    let cases: [(&str, &str); 5] = [
+    let cases: [(&str, &str); 6] = [
         ("static route", "/"),
         ("param route", "/users/42"),
         ("json response", "/json"),
         ("404", "/nope/nope"),
         ("405", "/r7"),
+        ("2 middleware", "/mw"),
     ];
     let iterations = std::env::var("PACA_BENCH_ITERS")
         .ok()

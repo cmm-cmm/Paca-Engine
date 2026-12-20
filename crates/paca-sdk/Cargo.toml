@@ -13,9 +13,10 @@ authors.workspace = true
 name = "paca"
 
 [features]
-default = ["json", "query"]
+default = ["json", "query", "form"]
 json = ["paca-core/json"]
 query = ["paca-core/query"]
+form = ["paca-core/form"]
 tls = ["paca-core/tls"]
 
 [dependencies]

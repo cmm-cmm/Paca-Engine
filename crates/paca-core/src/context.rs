@@ -159,6 +159,79 @@ impl<S> Context<S> {
         self.params.0.iter().map(|(k, v)| (&**k, v.as_str()))
     }
 
+    /// A route parameter parsed into `T` (`ctx.param_as::<u64>("id")`).
+    /// 400 when it does not parse; 500 when the route has no such
+    /// parameter, which is a mistake in the app.
+    pub fn param_as<T: std::str::FromStr>(&self, name: &str) -> Result<T> {
+        let raw = self
+            .param(name)
+            .ok_or_else(|| Error::internal(format!("route has no parameter {name:?}")))?;
+        raw.parse()
+            .map_err(|_| Error::bad_request(format!("invalid {name}: {raw:?}")))
+    }
+
+    /// All route parameters deserialized into `T` (a struct whose fields
+    /// name the parameters); 400 if they do not fit.
+    #[cfg(feature = "query")]
+    pub fn path_params<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+        let mut encoded = form_urlencoded::Serializer::new(String::new());
+        for (name, value) in self.params() {
+            encoded.append_pair(name, value);
+        }
+        serde_urlencoded::from_str(&encoded.finish())
+            .map_err(|e| Error::bad_request(format!("invalid path parameters: {e}")))
+    }
+
+    /// A header parsed into `T`: `None` when absent, 400 when present but
+    /// not text or not parseable.
+    pub fn header_as<T: std::str::FromStr>(&self, name: &str) -> Result<Option<T>> {
+        let Some(value) = self.parts.headers.get(name) else {
+            return Ok(None);
+        };
+        value
+            .to_str()
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .map(Some)
+            .ok_or_else(|| Error::bad_request(format!("invalid {name} header")))
+    }
+
+    /// A cookie's value from the `Cookie` headers, as sent (no decoding).
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies().find(|(n, _)| *n == name).map(|(_, v)| v)
+    }
+
+    /// All cookies as `(name, value)` pairs, in the order sent.
+    pub fn cookies(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.parts
+            .headers
+            .get_all(http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|pair| {
+                let (name, value) = pair.trim().split_once('=')?;
+                let value = value.trim();
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .unwrap_or(value);
+                (!name.is_empty()).then_some((name, value))
+            })
+    }
+
+    /// A value a middleware stored for this request with
+    /// [`Context::set_extension`].
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.parts.extensions.get::<T>()
+    }
+
+    /// Stores a value for later middleware and the handler (one per type);
+    /// returns the value it replaces.
+    pub fn set_extension<T: Clone + Send + Sync + 'static>(&mut self, value: T) -> Option<T> {
+        self.parts.extensions.insert(value)
+    }
+
     /// The raw query string, without `?`.
     pub fn query_str(&self) -> Option<&str> {
         self.parts.uri.query()
@@ -235,6 +308,30 @@ impl<S> Context<S> {
         }
         let bytes = self.body_bytes().await?;
         serde_json::from_slice(&bytes).map_err(|e| Error::bad_request(format!("invalid JSON: {e}")))
+    }
+}
+
+impl<S> Context<S> {
+    /// An `application/x-www-form-urlencoded` body deserialized into `T`:
+    /// 415 for another content type, 400 if it does not fit, 413 over the
+    /// body limit. Reads the body (once).
+    #[cfg(feature = "form")]
+    pub async fn form<T: serde::de::DeserializeOwned>(&mut self) -> Result<T> {
+        let is_form = self
+            .header(http::header::CONTENT_TYPE.as_str())
+            .and_then(|ct| ct.split(';').next())
+            .is_some_and(|mime| {
+                mime.trim()
+                    .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            });
+        if !is_form {
+            return Err(Error::unsupported_media_type(
+                "expected Content-Type: application/x-www-form-urlencoded",
+            ));
+        }
+        let bytes = self.body_bytes().await?;
+        serde_urlencoded::from_bytes(&bytes)
+            .map_err(|e| Error::bad_request(format!("invalid form: {e}")))
     }
 }
 

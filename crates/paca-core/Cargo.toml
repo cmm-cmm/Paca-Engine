@@ -10,11 +10,13 @@ homepage.workspace = true
 authors.workspace = true
 
 [features]
-default = ["json", "query"]
+default = ["json", "query", "form"]
 # Context::json and Response::json (serde_json).
 json = ["dep:serde_json"]
 # Context::query::<T>() (serde_urlencoded).
 query = ["dep:serde_urlencoded"]
+# Context::form::<T>() (serde_urlencoded).
+form = ["dep:serde_urlencoded"]
 # HTTPS with rustls (aws-lc-rs provider) and HTTP/2 negotiated by ALPN.
 # Off by default: aws-lc-rs needs CMake and a C compiler to build.
 tls = ["dep:tokio-rustls", "dep:webpki", "hyper/http2", "hyper-util/http2"]

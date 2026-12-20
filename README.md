@@ -97,6 +97,41 @@ curl http://127.0.0.1:8080/users/7
   unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
+## Middleware and typed reads (G3)
+
+```rust
+use paca::{App, Context, Next, Response, Result, StatusCode};
+
+async fn require_token(ctx: Context, next: Next) -> Response {
+    if ctx.header("authorization") != Some("Bearer secret") {
+        return Response::text("no").status(StatusCode::UNAUTHORIZED); // stops here
+    }
+    let response = next.run(ctx).await; // later middleware, then the handler
+    response.header("x-checked", "1")
+}
+
+async fn item(ctx: Context) -> Result<String> {
+    let id: u64 = ctx.param_as("id")?; // 400 if not a number
+    Ok(format!("item {id}"))
+}
+
+let app = App::new()
+    .middleware(|ctx: Context, next: Next| async move { next.run(ctx).await })
+    .group("/admin", |g| g.middleware(require_token).get("/items/{id}", item));
+```
+
+- `App::middleware` wraps every route and the router's own 404, 405 and
+  OPTIONS answers; `group(prefix, ..)` middleware wraps only that group.
+  Earlier registrations run first; app middleware runs before group
+  middleware. Static mounts skip middleware. Routes without middleware keep
+  the plain path (chains are built at start-up).
+- `ctx.set_extension(v)` / `ctx.extension::<T>()` pass values from
+  middleware to handlers.
+- Typed reads: `param_as::<T>(name)`, `path_params::<T>()`, `query::<T>()`,
+  `header_as::<T>(name)`, `cookie(name)` / `cookies()`, `json::<T>()`,
+  `form::<T>()` (feature `form`, default). Wrong input is 400, wrong
+  content type 415; the body is still read once.
+
 ## HTTPS and HTTP/2 (feature `tls`)
 
 ```toml
@@ -128,8 +163,7 @@ pair that fails to load (half-written file, key that does not match) is
 logged and the previous certificate keeps serving. Write the files in place
 or by rename; a change is noticed by modification time and size.
 
-Not yet: ACME, HTTP/2 without TLS, middleware and extractors (G3), CLI
-(G3).
+Not yet: ACME, HTTP/2 without TLS, CLI (G3).
 
 ## Layout
 

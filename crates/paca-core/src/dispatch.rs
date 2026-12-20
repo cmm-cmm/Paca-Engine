@@ -5,6 +5,7 @@ use crate::body::{Body, ResponseBody};
 use crate::context::{Context, RequestInfo};
 use crate::error::Error;
 use crate::handler::BoxFuture;
+use crate::middleware::{End, Mw, Next};
 use crate::response::{IntoResponse, Response};
 use crate::router::{Lookup, Router};
 use crate::static_files::{self, StaticMount};
@@ -27,6 +28,8 @@ pub(crate) struct AppSite<S> {
     pub state: Arc<S>,
     pub router: Router<S>,
     pub statics: Vec<StaticMount>,
+    /// App-wide middleware, also run around the router's own answers.
+    pub middleware: Option<Arc<[Mw<S>]>>,
 }
 
 pub(crate) fn not_found() -> Response {
@@ -66,11 +69,11 @@ impl<S: Send + Sync + 'static> Site for AppSite<S> {
         }
         let (endpoint, params) = match self.router.lookup(path) {
             Lookup::Found(endpoint, params) => (endpoint, params),
-            Lookup::NotFound => return Dispatched::Ready(not_found()),
+            Lookup::NotFound => return self.answer(request, info, not_found()),
             Lookup::BadPath => {
-                return Dispatched::Ready(
-                    Error::bad_request("invalid percent-encoding in path").into_response(),
-                );
+                let response =
+                    Error::bad_request("invalid percent-encoding in path").into_response();
+                return self.answer(request, info, response);
             }
         };
         let method = request.method();
@@ -87,15 +90,34 @@ impl<S: Send + Sync + 'static> Site for AppSite<S> {
                 let ctx = Context::new(parts, body, params, self.state.clone(), info);
                 Dispatched::Pending(handler.call(ctx))
             }
-            None if method == Method::OPTIONS => Dispatched::Ready(with_allow(
-                Response::empty().status(StatusCode::NO_CONTENT),
-                endpoint.allow(),
-            )),
-            None => Dispatched::Ready(with_allow(
-                Response::text("Method Not Allowed\n").status(StatusCode::METHOD_NOT_ALLOWED),
-                endpoint.allow(),
-            )),
+            None => {
+                let response = if method == Method::OPTIONS {
+                    Response::empty().status(StatusCode::NO_CONTENT)
+                } else {
+                    Response::text("Method Not Allowed\n").status(StatusCode::METHOD_NOT_ALLOWED)
+                };
+                let allow = endpoint.allow().clone();
+                self.answer(request, info, with_allow(response, &allow))
+            }
         }
+    }
+}
+
+impl<S: Send + Sync + 'static> AppSite<S> {
+    /// The router's own answer (404, 405, OPTIONS, bad path), passed
+    /// through app-wide middleware when there is any.
+    fn answer(
+        &self,
+        request: http::Request<Body>,
+        info: RequestInfo,
+        response: Response,
+    ) -> Dispatched {
+        let Some(chain) = &self.middleware else {
+            return Dispatched::Ready(response);
+        };
+        let (parts, body) = request.into_parts();
+        let ctx = Context::new(parts, body, Default::default(), self.state.clone(), info);
+        Dispatched::Pending(Next::start(chain.clone(), End::Ready(response)).call(ctx))
     }
 }
 
