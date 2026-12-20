@@ -21,11 +21,14 @@ pub fn status(args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// `cargo build` (dev profile) with diagnostics on stderr; returns the
-/// path of the package's binary.
-pub fn build_binary() -> Result<PathBuf, String> {
-    let args = ["build", "--message-format=json-render-diagnostics"];
-    println!("$ cargo build");
+/// `cargo build` (dev profile, or `--release`) with diagnostics on stderr;
+/// returns the path of the package's binary, wherever the target folder is.
+pub fn build_binary(release: bool) -> Result<PathBuf, String> {
+    let mut args = vec!["build", "--message-format=json-render-diagnostics"];
+    if release {
+        args.push("--release");
+    }
+    println!("$ cargo build{}", if release { " --release" } else { "" });
     let output = cargo()
         .args(args)
         .stdout(Stdio::piped())

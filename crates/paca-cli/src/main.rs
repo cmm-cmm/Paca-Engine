@@ -7,6 +7,7 @@
 mod cargo;
 mod dev;
 mod init;
+mod package;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +24,9 @@ usage:
   paca check             cargo check + validate paca.toml
   paca build             cargo build --release
   paca run [-- args]     cargo run --release
+  paca package           release build + paca.toml, public/, templates/,
+                         deploy/ in dist/<name>-<version>-<os>-<arch>
+                         (.tar.gz, or .zip on Windows)
   paca help              this text
 ";
 
@@ -34,6 +38,7 @@ fn main() -> ExitCode {
         "init" => init::run(&rest),
         "dev" => dev::run(&rest),
         "check" => check(),
+        "package" => package::run(&rest),
         "build" => cargo::status(&["build", "--release"]).map(|_| ()),
         "run" => {
             let mut cargo_args = vec!["run".to_owned(), "--release".to_owned()];

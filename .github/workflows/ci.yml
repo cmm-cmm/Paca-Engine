@@ -90,6 +90,19 @@ jobs:
           curl -sf "http://127.0.0.1:8080/api/hello?name=CI" | grep -q "Hello, CI!"
           curl -sf http://127.0.0.1:8080/static/style.css | grep -q "font-family"
           if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill %1; fi
+          # Release archive: unpack elsewhere and run from there.
+          "$PACA" package
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          if [ "$RUNNER_OS" = "Windows" ]; then ARCHIVE=$(ls dist/*.zip); else ARCHIVE=$(ls dist/*.tar.gz); fi
+          tar -x -f "$ARCHIVE" -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP/unpacked"/site-*
+          ls
+          ./site &
+          UNPACKED_PID=$!
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          curl -sf http://127.0.0.1:8080/ | grep -q "<h1>Paca Engine</h1>"
+          test -f deploy/app.service && test -f deploy/windows-service.ps1
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill "$UNPACKED_PID"; fi
           "$PACA" init "$RUNNER_TEMP/ssr" --template ssr --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
           cd "$RUNNER_TEMP/ssr"
           "$PACA" check

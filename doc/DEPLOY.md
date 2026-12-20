@@ -10,7 +10,13 @@ paths to your setup.
 ```sh
 paca build                       # = cargo build --release
 ls target/release/<name>         # the whole server
+paca package                     # dist/<name>-<version>-<os>-<arch>.tar.gz or .zip:
+                                 # binary + paca.toml, public/, templates/, deploy/
 ```
+
+Unpack the archive on the target machine and start the binary from that
+folder, or install it with the files in `deploy/` as below. CI packages a
+fresh app on Linux and Windows, unpacks it elsewhere and serves from there.
 
 Build on the same OS family you deploy to (or cross-compile with Cargo's
 usual tools). On Linux the binary links glibc dynamically; build on a

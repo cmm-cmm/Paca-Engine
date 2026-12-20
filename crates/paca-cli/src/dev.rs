@@ -30,7 +30,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut generation = 0u32;
     loop {
         let started = Instant::now();
-        match crate::cargo::build_binary() {
+        match crate::cargo::build_binary(false) {
             Ok(built) => {
                 generation += 1;
                 let binary = match run_copy(&built, generation) {

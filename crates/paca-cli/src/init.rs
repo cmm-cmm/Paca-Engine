@@ -117,8 +117,8 @@ pub fn files(
         ("Cargo.toml", cargo),
         ("paca.toml", PACA_TOML.to_owned()),
         ("public/style.css", STYLE_CSS.to_owned()),
-        (".gitignore", "/target\n".to_owned()),
-        (".dockerignore", "target\n".to_owned()),
+        (".gitignore", "/target\n/dist\n".to_owned()),
+        (".dockerignore", "target\ndist\n".to_owned()),
         ("Dockerfile", DOCKERFILE.replace("{name}", name)),
         ("deploy/app.service", SERVICE.replace("{name}", name)),
         (

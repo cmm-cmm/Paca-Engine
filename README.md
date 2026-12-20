@@ -108,6 +108,7 @@ paca dev              # build, run, rebuild on change; prints time to ready
 paca check            # cargo check + validate paca.toml
 paca build            # cargo build --release
 paca run              # cargo run --release
+paca package          # dist/<name>-<version>-<os>-<arch>.tar.gz (.zip on Windows)
 ```
 
 `paca dev` watches `src/`, `Cargo.toml`, `build.rs` and `paca.toml`.
@@ -125,8 +126,12 @@ and the server then adds a small script to HTML pages it holds in memory
 (never outside `paca dev`). Not yet: a dev profile tuned for linking on
 Windows.
 
-`paca init` also writes a `Dockerfile` and a systemd unit
-(`deploy/app.service`); [doc/DEPLOY.md](doc/DEPLOY.md) covers Linux,
+`paca init` also writes a `Dockerfile`, a systemd unit
+(`deploy/app.service`) and a Windows service script
+(`deploy/windows-service.ps1`; apps run as a service through
+`paca::service::run`, feature `service`). `paca package` puts the release
+binary with `paca.toml`, `public/`, `templates/` and `deploy/` in one
+archive; [doc/DEPLOY.md](doc/DEPLOY.md) covers Linux,
 containers, Windows, upgrades and rollback.
 
 Examples: `cargo run --example hello` (the ADR example), `realtime`
