@@ -20,6 +20,13 @@ def get(url):
     except Exception:
         return ""
 
+def tail(app):
+    try:
+        with open(os.path.join(app, "dev.log"), errors="replace") as f:
+            return "".join(f.readlines()[-30:])
+    except OSError:
+        return "(no dev.log)"
+
 def wait_for(url, needle, timeout=120.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -76,7 +83,7 @@ def main():
     proc = start_dev(paca, site, 18080)
     try:
         base = "http://127.0.0.1:18080"
-        assert wait_for(base + "/api/hello?name=x", "Hello, x!", timeout=900), "site never started"
+        assert wait_for(base + "/api/hello?name=x", "Hello, x!", timeout=900), tail(site)
         times = []
         for i in range(edits):
             t0 = edit(os.path.join(site, "public", "index.html"), r"<h1>[^<]*</h1>", f"<h1>static {i}</h1>")
@@ -86,7 +93,7 @@ def main():
         times = []
         for i in range(edits):
             t0 = edit(os.path.join(site, "src", "main.rs"), r'"Hello, \{name\}![^"]*"', f'"Hello, {{name}}! r{i}"')
-            assert wait_for(base + "/api/hello?name=x", f"r{i}", timeout=300)
+            assert wait_for(base + "/api/hello?name=x", f"r{i}", timeout=300), tail(site)
             times.append((time.monotonic() - t0) * 1000)
             time.sleep(0.3)  # let the watcher settle before the next edit
         results.append(summary("rust", times))
@@ -98,7 +105,7 @@ def main():
     proc = start_dev(paca, ssr, 18081)
     try:
         base = "http://127.0.0.1:18081"
-        assert wait_for(base + "/", "Hello, world!", timeout=900), "ssr never started"
+        assert wait_for(base + "/", "Hello, world!", timeout=900), tail(ssr)
         times = []
         for i in range(edits):
             t0 = edit(os.path.join(ssr, "templates", "index.html"), r"<h1>[^<]*</h1>", f"<h1>tpl {i}</h1>")
