@@ -26,6 +26,7 @@ use std::sync::Arc;
 pub struct TestClient {
     site: Arc<dyn Site>,
     body_limit: usize,
+    request_timeout: Option<std::time::Duration>,
 }
 
 impl TestClient {
@@ -42,12 +43,19 @@ impl TestClient {
         Ok(Self {
             site: app.into_site()?,
             body_limit: DEFAULT_BODY_LIMIT,
+            request_timeout: None,
         })
     }
 
     /// Changes the body limit (default 1 MiB, as the server).
     pub fn body_limit(mut self, bytes: usize) -> Self {
         self.body_limit = bytes;
+        self
+    }
+
+    /// Applies a handler time limit, as the server does (none by default).
+    pub fn request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.request_timeout = Some(timeout);
         self
     }
 
@@ -135,7 +143,11 @@ impl TestRequest<'_> {
             .header("content-length", length)
             .body(Body::from_bytes(self.body))
             .expect("valid test request");
-        let info = RequestInfo::detached(self.client.body_limit);
+        let mut info = RequestInfo::detached(self.client.body_limit);
+        info.deadline = self
+            .client
+            .request_timeout
+            .map(|t| std::time::Instant::now() + t);
         let response = respond(self.client.site.as_ref(), request, info)
             .await
             .into_http_response();

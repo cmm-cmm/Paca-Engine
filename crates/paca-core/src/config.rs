@@ -12,6 +12,8 @@ pub(crate) struct Settings {
     pub body_limit: usize,
     pub graceful_shutdown: Duration,
     pub header_read_timeout: Duration,
+    pub request_timeout: Duration,
+    pub max_connections: usize,
 }
 
 impl Default for Settings {
@@ -20,6 +22,8 @@ impl Default for Settings {
             body_limit: DEFAULT_BODY_LIMIT,
             graceful_shutdown: Duration::from_secs(30),
             header_read_timeout: Duration::from_secs(30),
+            request_timeout: Duration::from_secs(30),
+            max_connections: 1024,
         }
     }
 }
@@ -37,6 +41,7 @@ struct File {
 struct ServerSection {
     listen: String,
     graceful_shutdown_ms: Option<u64>,
+    max_connections: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -44,6 +49,7 @@ struct ServerSection {
 struct LimitsSection {
     request_body_bytes: Option<usize>,
     header_read_timeout_ms: Option<u64>,
+    request_timeout_ms: Option<u64>,
 }
 
 pub(crate) fn parse(text: &str) -> Result<(SocketAddr, Settings)> {
@@ -64,6 +70,22 @@ pub(crate) fn parse(text: &str) -> Result<(SocketAddr, Settings)> {
             ));
         }
         settings.header_read_timeout = Duration::from_millis(ms);
+    }
+    if let Some(ms) = file.limits.request_timeout_ms {
+        if ms == 0 {
+            return Err(Error::internal(
+                "invalid configuration: limits.request_timeout_ms must be > 0",
+            ));
+        }
+        settings.request_timeout = Duration::from_millis(ms);
+    }
+    if let Some(n) = file.server.max_connections {
+        if n == 0 {
+            return Err(Error::internal(
+                "invalid configuration: server.max_connections must be > 0",
+            ));
+        }
+        settings.max_connections = n;
     }
     Ok((listen, settings))
 }

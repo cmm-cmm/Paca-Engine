@@ -109,13 +109,16 @@ fn with_allow(mut response: Response, allow: &HeaderValue) -> Response {
 /// server), so the per-request future needs no shared `Arc` clone.
 pub(crate) struct Started {
     head: bool,
+    deadline: Option<std::time::Instant>,
     dispatched: Dispatched,
 }
 
 pub(crate) fn start(site: &dyn Site, request: http::Request<Body>, info: RequestInfo) -> Started {
     let head = request.method() == Method::HEAD;
+    let deadline = info.deadline;
     Started {
         head,
+        deadline,
         dispatched: site.dispatch(request, info),
     }
 }
@@ -124,6 +127,7 @@ impl Started {
     pub(crate) fn ready(response: Response) -> Self {
         Self {
             head: false,
+            deadline: None,
             dispatched: Dispatched::Ready(response),
         }
     }
@@ -134,9 +138,14 @@ impl Started {
 pub(crate) async fn finish(started: Started) -> Response {
     let mut response = match started.dispatched {
         Dispatched::Ready(response) => response,
-        Dispatched::Pending(future) => match AssertUnwindSafe(future).catch_unwind().await {
+        Dispatched::Pending(future) => match run_handler(future, started.deadline).await {
             Ok(response) => response,
-            Err(panic) => {
+            Err(HandlerFailure::TimedOut) => Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "handler did not finish before the request deadline",
+            )
+            .into_response(),
+            Err(HandlerFailure::Panicked(panic)) => {
                 let message = panic
                     .downcast_ref::<&str>()
                     .map(|s| s.to_string())
@@ -159,6 +168,27 @@ pub(crate) async fn finish(started: Started) -> Response {
         response.replace_body(ResponseBody::empty());
     }
     response
+}
+
+enum HandlerFailure {
+    TimedOut,
+    Panicked(Box<dyn std::any::Any + Send>),
+}
+
+/// The handler under `catch_unwind`, cut off at the deadline. The timer is
+/// registered only if the handler does not finish on its first poll.
+async fn run_handler(
+    future: crate::handler::BoxFuture,
+    deadline: Option<std::time::Instant>,
+) -> Result<Response, HandlerFailure> {
+    let guarded = AssertUnwindSafe(future).catch_unwind();
+    match deadline {
+        None => guarded.await.map_err(HandlerFailure::Panicked),
+        Some(at) => match tokio::time::timeout_at(at.into(), guarded).await {
+            Ok(result) => result.map_err(HandlerFailure::Panicked),
+            Err(_) => Err(HandlerFailure::TimedOut),
+        },
+    }
 }
 
 /// `start` then `finish`, for callers that hold the site for the whole request.

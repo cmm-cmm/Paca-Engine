@@ -63,9 +63,14 @@ curl http://127.0.0.1:8080/users/7
   route under a static prefix stops the server at start-up.
 - Handler panics become 500 without affecting other requests.
 - HTTP/1.1 keep-alive, header read timeout, graceful shutdown on Ctrl+C or
-  SIGTERM (drain up to 30 s), several apps by `Host` (421 for others).
-- `paca.toml` (`[server] listen`, `graceful_shutdown_ms`, `[limits]
-  request_body_bytes`, `header_read_timeout_ms`); unknown keys are errors.
+  SIGTERM (Windows: Ctrl+C, Ctrl+Break, console close, system shutdown;
+  drain up to 30 s), several apps by `Host` (421 for others).
+- Request deadline (default 30 s): past it the handler is dropped and the
+  client gets 503; `ctx.deadline()` tells the handler. Connection limit
+  (default 1024): at the limit the server stops accepting until one closes.
+- `paca.toml` (`[server] listen`, `graceful_shutdown_ms`, `max_connections`,
+  `[limits] request_body_bytes`, `header_read_timeout_ms`,
+  `request_timeout_ms`); unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
 Not yet: TLS, HTTP/2, Range requests, middleware and extractors (G3), CLI (G3).

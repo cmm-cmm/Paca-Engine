@@ -78,6 +78,20 @@ impl Server {
         self
     }
 
+    /// Longest a handler may run before the server answers 503 and drops it
+    /// (default 30 s). Read it in a handler with [`crate::Context::deadline`].
+    pub fn request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.settings.request_timeout = timeout;
+        self
+    }
+
+    /// Most connections served at once (default 1024). At the limit the
+    /// server stops accepting; new connections wait in the OS backlog.
+    pub fn max_connections(mut self, connections: usize) -> Self {
+        self.settings.max_connections = connections.max(1);
+        self
+    }
+
     /// Serves `app` for `host`. Route errors stop the server at start-up.
     pub fn mount<S: Send + Sync + 'static>(mut self, host: &str, app: App<S>) -> Self {
         let host = host.to_ascii_lowercase();
@@ -137,8 +151,13 @@ impl Server {
             .timer(TokioTimer::new())
             .header_read_timeout(settings.header_read_timeout);
         let graceful = GracefulShutdown::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(settings.max_connections));
         tokio::pin!(shutdown);
         loop {
+            let slot = tokio::select! {
+                slot = slots.clone().acquire_owned() => slot.expect("semaphore is never closed"),
+                () = &mut shutdown => break,
+            };
             tokio::select! {
                 accepted = listener.accept() => {
                     let (stream, peer) = match accepted {
@@ -161,6 +180,7 @@ impl Server {
                     });
                     let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
                     tokio::spawn(async move {
+                        let _slot = slot;
                         if let Err(error) = connection.await {
                             tracing::debug!(%error, %peer, "connection ended with an error");
                         }
@@ -227,6 +247,7 @@ impl Shared {
             secure: false,
             request_id: next_request_id(),
             body_limit: self.settings.body_limit,
+            deadline: Some(std::time::Instant::now() + self.settings.request_timeout),
         };
         start(site.as_ref(), request.map(Body::incoming), info)
     }
@@ -264,7 +285,21 @@ async fn shutdown_signal() {
             Err(_) => std::future::pending::<()>().await,
         }
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let terminate = async {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        match (ctrl_break(), ctrl_close(), ctrl_shutdown()) {
+            (Ok(mut brk), Ok(mut close), Ok(mut shutdown)) => {
+                tokio::select! {
+                    _ = brk.recv() => {}
+                    _ = close.recv() => {}
+                    _ = shutdown.recv() => {}
+                }
+            }
+            _ => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
     let terminate = std::future::pending::<()>();
     tokio::select! {
         () = ctrl_c => {}

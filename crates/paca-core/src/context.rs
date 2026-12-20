@@ -16,6 +16,7 @@ pub(crate) struct RequestInfo {
     pub secure: bool,
     pub request_id: u64,
     pub body_limit: usize,
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl RequestInfo {
@@ -25,6 +26,7 @@ impl RequestInfo {
             secure: false,
             request_id: 0,
             body_limit,
+            deadline: None,
         }
     }
 }
@@ -135,6 +137,12 @@ impl<S> Context<S> {
     /// sequential; 0 outside a server, as in `TestClient`).
     pub fn request_id(&self) -> u64 {
         self.info.request_id
+    }
+
+    /// When the server stops waiting for this handler (it then answers 503
+    /// and drops the handler's future). `None` without a time limit.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.info.deadline
     }
 
     /// A route parameter, such as `id` in `/users/{id}`.
