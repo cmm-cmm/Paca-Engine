@@ -121,6 +121,14 @@ response. The `ssr` template reads `templates/` at run time; under
 template edit showed up in 16 ms with no build. Not yet: browser live
 reload, a dev profile tuned for linking on Windows.
 
+`paca init` also writes a `Dockerfile` and a systemd unit
+(`deploy/app.service`); [doc/DEPLOY.md](doc/DEPLOY.md) covers Linux,
+containers, Windows, upgrades and rollback.
+
+Examples: `cargo run --example hello` (the ADR example), `realtime`
+(server-sent events with `paca::sse`, uploads streamed to disk with
+`body.chunk()`), `session` (form login, cookie session, middleware).
+
 The generated `Cargo.toml` takes Paca from this repository's `dev` branch
 (`--paca-path` points it at a local checkout instead) until the crates are
 published.

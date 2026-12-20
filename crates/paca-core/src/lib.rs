@@ -19,6 +19,7 @@ mod middleware;
 mod response;
 mod router;
 mod server;
+pub mod sse;
 mod stall;
 mod static_files;
 mod test_client;

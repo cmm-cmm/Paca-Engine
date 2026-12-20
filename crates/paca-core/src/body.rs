@@ -47,6 +47,39 @@ impl Body {
     }
 }
 
+impl Body {
+    /// The next chunk of data, `None` at the end. Trailers are skipped.
+    /// For streaming a large upload without holding it in memory:
+    ///
+    /// ```no_run
+    /// # async fn f(mut ctx: paca_core::Context) -> paca_core::Result<u64> {
+    /// let mut body = ctx.take_body()?;
+    /// let mut total = 0u64;
+    /// while let Some(chunk) = body.chunk().await? {
+    ///     total += chunk.len() as u64; // write it somewhere instead
+    /// }
+    /// # Ok(total) }
+    /// ```
+    pub async fn chunk(&mut self) -> crate::Result<Option<Bytes>> {
+        use http_body_util::BodyExt;
+        loop {
+            match self.frame().await {
+                None => return Ok(None),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        return Ok(Some(data));
+                    }
+                }
+                Some(Err(error)) => {
+                    return Err(
+                        crate::Error::bad_request("could not read request body").with_source(error)
+                    );
+                }
+            }
+        }
+    }
+}
+
 impl fmt::Debug for Body {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Body")

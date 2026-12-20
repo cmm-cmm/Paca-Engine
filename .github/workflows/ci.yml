@@ -94,6 +94,32 @@ jobs:
           cd "$RUNNER_TEMP/ssr"
           "$PACA" check
 
+  container:
+    name: Container image of a fresh app (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      - name: Build and run the generated Dockerfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          CTX="$RUNNER_TEMP/ctx"
+          mkdir -p "$CTX"
+          cp -r Cargo.toml crates "$CTX/"
+          target/debug/paca init "$CTX/site" --paca-path ../crates/paca-sdk
+          docker build -t paca-site --build-arg APP_DIR=site -f "$CTX/site/Dockerfile" "$CTX"
+          docker run -d --name paca-site -p 8080:8080 paca-site
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          curl -sf "http://127.0.0.1:8080/api/hello?name=container" | grep -q "Hello, container!"
+          curl -sf http://127.0.0.1:8080/static/app.js | grep -q fetch
+          docker stop -t 10 paca-site
+          docker logs paca-site
+
   bench-servers:
     name: Comparison servers build (ubuntu-latest)
     runs-on: ubuntu-latest

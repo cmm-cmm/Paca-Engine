@@ -1,0 +1,54 @@
+//! The session example's flow, through TestClient.
+
+#[allow(dead_code)]
+#[path = "../examples/session.rs"]
+mod session;
+
+use paca::TestClient;
+
+#[tokio::test]
+async fn login_session_and_logout() {
+    let c = TestClient::new(session::app());
+    let r = c.get("/account").send().await;
+    assert_eq!(r.status(), 303, "protected page redirects to the form");
+
+    let form = "application/x-www-form-urlencoded";
+    let r = c
+        .post("/login")
+        .header("content-type", form)
+        .body("user=min&password=nope")
+        .send()
+        .await;
+    assert_eq!(r.status(), 401);
+
+    let r = c
+        .post("/login")
+        .header("content-type", form)
+        .body("user=min&password=paca")
+        .send()
+        .await;
+    assert_eq!(r.status(), 303);
+    let cookie = r.header("set-cookie").unwrap().to_owned();
+    assert!(cookie.contains("HttpOnly"), "{cookie}");
+    let sid = cookie.split(';').next().unwrap().to_owned();
+
+    let r = c
+        .get("/account")
+        .header("cookie", sid.as_str())
+        .send()
+        .await;
+    assert_eq!(r.text(), "Hello, min\n");
+
+    let r = c
+        .post("/account/logout")
+        .header("cookie", sid.as_str())
+        .send()
+        .await;
+    assert_eq!(r.status(), 303);
+    let r = c
+        .get("/account")
+        .header("cookie", sid.as_str())
+        .send()
+        .await;
+    assert_eq!(r.status(), 303, "session is gone after logout");
+}

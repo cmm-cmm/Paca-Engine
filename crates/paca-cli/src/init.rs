@@ -110,6 +110,7 @@ pub fn files(
     };
     let cargo = format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         # Its own workspace, also when created inside another one.\n[workspace]\n\n\
          [dependencies]\n{dependency}\nserde = {{ version = \"1\", features = [\"derive\"] }}\n{extra}"
     );
     let mut files = vec![
@@ -117,6 +118,9 @@ pub fn files(
         ("paca.toml", PACA_TOML.to_owned()),
         ("public/style.css", STYLE_CSS.to_owned()),
         (".gitignore", "/target\n".to_owned()),
+        (".dockerignore", "target\n".to_owned()),
+        ("Dockerfile", DOCKERFILE.replace("{name}", name)),
+        ("deploy/app.service", SERVICE.replace("{name}", name)),
     ];
     match template {
         Template::Site => files.extend([
@@ -246,6 +250,62 @@ const SSR_INDEX: &str = r#"{% extends "base.html" %}
   {% endfor %}
   </ul>
 {% endblock %}
+"#;
+
+const DOCKERFILE: &str = r#"# Build: docker build -t {name} .
+# Run:   docker run --rm -p 8080:8080 {name}
+# APP_DIR: path of this app inside the build context, when the context is
+# a parent folder (for example a workspace with a local Paca checkout).
+FROM rust:1-bookworm AS build
+ARG APP_DIR=.
+WORKDIR /src
+COPY . .
+WORKDIR /src/${APP_DIR}
+RUN cargo build --release \
+ && mkdir -p /out \
+ && cp target/release/{name} /out/app \
+ && sed 's/127\.0\.0\.1:8080/0.0.0.0:8080/' paca.toml > /out/paca.toml \
+ && for d in public templates; do if [ -d "$d" ]; then cp -r "$d" /out/; fi; done
+
+FROM debian:bookworm-slim
+RUN useradd --system --uid 10001 --no-create-home paca
+WORKDIR /srv
+COPY --from=build /out/ /srv/
+USER paca
+EXPOSE 8080
+STOPSIGNAL SIGTERM
+CMD ["/srv/app"]
+"#;
+
+const SERVICE: &str = r#"# systemd unit; see doc/DEPLOY.md in the Paca repository. Each release
+# goes in /opt/{name}/releases/<version> (binary, paca.toml, public/,
+# templates/) and /opt/{name}/current points at the one to run.
+[Unit]
+Description={name} (Paca Engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=paca
+Group=paca
+WorkingDirectory=/opt/{name}/current
+ExecStart=/opt/{name}/current/{name}
+Restart=on-failure
+# SIGTERM drains connections; keep this above graceful_shutdown_ms.
+KillSignal=SIGTERM
+TimeoutStopSec=40
+# Only for ports below 1024. Prefer this over setcap on the binary, which
+# is lost every time the binary is replaced.
+#AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+# The system is read-only to the app; list folders it writes, if any:
+#ReadWritePaths=/var/lib/{name}
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
 "#;
 
 const PACA_TOML: &str = r#"[server]
