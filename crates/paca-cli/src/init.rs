@@ -8,10 +8,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut dir = None;
     let mut name = None;
     let mut paca_path = None;
+    let mut template = Template::Site;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--name" => name = Some(it.next().ok_or("--name needs a value")?.clone()),
+            "--template" => {
+                template = match it.next().map(String::as_str) {
+                    Some("site") => Template::Site,
+                    Some("ssr") => Template::Ssr,
+                    other => return Err(format!("--template takes site or ssr, not {other:?}")),
+                }
+            }
             "--paca-path" => {
                 paca_path = Some(PathBuf::from(it.next().ok_or("--paca-path needs a value")?))
             }
@@ -26,7 +34,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => crate_name(&dir)?,
     };
     validate_name(&name)?;
-    let files = files(&name, paca_path.as_deref());
+    let files = files(&name, paca_path.as_deref(), template);
     write(&dir, &files)?;
     println!("created {} ({} files)", dir.display(), files.len());
     println!("next: cd {} && paca dev", dir.display());
@@ -74,7 +82,20 @@ fn write(dir: &Path, files: &[(&str, String)]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn files(name: &str, paca_path: Option<&Path>) -> Vec<(&'static str, String)> {
+/// What `paca init` scaffolds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Template {
+    /// HTML, CSS and JS in public/ plus a JSON API.
+    Site,
+    /// Server-rendered pages from templates/ (MiniJinja, read at run time).
+    Ssr,
+}
+
+pub fn files(
+    name: &str,
+    paca_path: Option<&Path>,
+    template: Template,
+) -> Vec<(&'static str, String)> {
     let dependency = match paca_path {
         Some(path) => format!(
             "paca = {{ package = \"paca-sdk\", path = {:?} }}",
@@ -83,21 +104,33 @@ pub fn files(name: &str, paca_path: Option<&Path>) -> Vec<(&'static str, String)
         None => "paca = { package = \"paca-sdk\", git = \"https://github.com/cmm-cmm/Paca-Engine\", branch = \"dev\" }"
             .to_owned(),
     };
-    vec![
-        (
-            "Cargo.toml",
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-                 [dependencies]\n{dependency}\nserde = {{ version = \"1\", features = [\"derive\"] }}\n"
-            ),
-        ),
-        ("src/main.rs", MAIN_RS.to_owned()),
+    let extra = match template {
+        Template::Site => "",
+        Template::Ssr => "minijinja = { version = \"2\", features = [\"loader\"] }\n",
+    };
+    let cargo = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\n{dependency}\nserde = {{ version = \"1\", features = [\"derive\"] }}\n{extra}"
+    );
+    let mut files = vec![
+        ("Cargo.toml", cargo),
         ("paca.toml", PACA_TOML.to_owned()),
-        ("public/index.html", INDEX_HTML.to_owned()),
         ("public/style.css", STYLE_CSS.to_owned()),
-        ("public/app.js", APP_JS.to_owned()),
         (".gitignore", "/target\n".to_owned()),
-    ]
+    ];
+    match template {
+        Template::Site => files.extend([
+            ("src/main.rs", MAIN_RS.to_owned()),
+            ("public/index.html", INDEX_HTML.to_owned()),
+            ("public/app.js", APP_JS.to_owned()),
+        ]),
+        Template::Ssr => files.extend([
+            ("src/main.rs", SSR_MAIN_RS.to_owned()),
+            ("templates/base.html", SSR_BASE.to_owned()),
+            ("templates/index.html", SSR_INDEX.to_owned()),
+        ]),
+    }
+    files
 }
 
 const MAIN_RS: &str = r#"//! A traditional website: pages and assets from public/ (served from disk,
@@ -132,6 +165,87 @@ fn main() -> Result<()> {
         .static_dir("/static", "public");
     Server::from_config("paca.toml")?.mount("localhost", app).run()
 }
+"#;
+
+const SSR_MAIN_RS: &str = r#"//! Server-rendered pages: MiniJinja templates in templates/, read at run
+//! time. Under `paca dev` (PACA_DEV set) they are reloaded on every request,
+//! so editing a template needs no build; otherwise they load once.
+
+use minijinja::{Environment, context, path_loader};
+use paca::{App, Context, Error, Response, Result, Server};
+
+struct State {
+    /// Loaded once in production; `None` under `paca dev`.
+    templates: Option<Environment<'static>>,
+}
+
+fn environment() -> Environment<'static> {
+    let mut env = Environment::new();
+    env.set_loader(path_loader("templates"));
+    env
+}
+
+fn render(state: &State, name: &str, values: minijinja::Value) -> Result<Response> {
+    let fresh;
+    let env = match &state.templates {
+        Some(env) => env,
+        None => {
+            fresh = environment();
+            &fresh
+        }
+    };
+    let html = env.get_template(name).and_then(|t| t.render(values)).map_err(|e| {
+        eprintln!("template {name}: {e:#}");
+        Error::internal("template error").with_source(e)
+    })?;
+    Ok(Response::html(html))
+}
+
+async fn index(ctx: Context<State>) -> Result<Response> {
+    let name = ctx
+        .query_pairs()
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_else(|| "world".to_owned());
+    let items = ["Rust handlers", "Templates read at run time", "No Wasm, no framework"];
+    render(ctx.state(), "index.html", context! { name, items })
+}
+
+fn main() -> Result<()> {
+    let dev = std::env::var_os("PACA_DEV").is_some();
+    let state = State {
+        templates: (!dev).then(environment),
+    };
+    let app = App::with_state(state)
+        .get("/", index)
+        .static_dir("/static", "public");
+    Server::from_config("paca.toml")?.mount("localhost", app).run()
+}
+"#;
+
+const SSR_BASE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Paca Engine{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>
+"#;
+
+const SSR_INDEX: &str = r#"{% extends "base.html" %}
+{% block content %}
+  <h1>Hello, {{ name }}!</h1>
+  <ul>
+  {% for item in items %}
+    <li>{{ item }}</li>
+  {% endfor %}
+  </ul>
+{% endblock %}
 "#;
 
 const PACA_TOML: &str = r#"[server]
@@ -185,7 +299,11 @@ mod tests {
     fn writes_into_an_empty_dir_only() {
         let dir = std::env::temp_dir().join(format!("paca-init-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let files = files("site", Some(Path::new("C:\\paca\\crates\\paca-sdk")));
+        let files = files(
+            "site",
+            Some(Path::new("C:\\paca\\crates\\paca-sdk")),
+            Template::Site,
+        );
         write(&dir, &files).unwrap();
         let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(

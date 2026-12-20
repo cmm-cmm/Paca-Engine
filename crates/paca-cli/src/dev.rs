@@ -102,6 +102,8 @@ fn collect(path: &Path, out: &mut Snapshot) {
 fn start(binary: &Path) -> Result<Child, String> {
     println!("$ {}", binary.display());
     Command::new(binary)
+        // Apps may use it to reload templates on each request.
+        .env("PACA_DEV", "1")
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", binary.display()))
 }

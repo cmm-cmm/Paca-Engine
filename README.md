@@ -102,6 +102,7 @@ curl http://127.0.0.1:8080/users/7
 ```sh
 cargo install --path crates/paca-cli     # or: cargo run -p paca-cli -- <command>
 paca init mysite      # src/main.rs, paca.toml, public/ (HTML, CSS, JS)
+paca init blog --template ssr   # MiniJinja pages from templates/
 cd mysite
 paca dev              # build, run, rebuild on change; prints time to ready
 paca check            # cargo check + validate paca.toml
@@ -115,8 +116,10 @@ build that fails leaves the previous server running. On Unix the old
 server gets SIGTERM (graceful drain) before the new one starts; on Windows
 it is stopped directly. Measured on the shared Linux dev VM (dev profile):
 a small Rust edit took 0.75 to 0.96 s from save to the first correct
-response. Not yet: browser live reload, a dev profile tuned for linking on
-Windows, an SSR template.
+response. The `ssr` template reads `templates/` at run time; under
+`paca dev` (which sets `PACA_DEV=1`) it reloads them on every request, so a
+template edit showed up in 16 ms with no build. Not yet: browser live
+reload, a dev profile tuned for linking on Windows.
 
 The generated `Cargo.toml` takes Paca from this repository's `dev` branch
 (`--paca-path` points it at a local checkout instead) until the crates are

@@ -90,6 +90,9 @@ jobs:
           curl -sf "http://127.0.0.1:8080/api/hello?name=CI" | grep -q "Hello, CI!"
           curl -sf http://127.0.0.1:8080/static/style.css | grep -q "font-family"
           if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill %1; fi
+          "$PACA" init "$RUNNER_TEMP/ssr" --template ssr --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
+          cd "$RUNNER_TEMP/ssr"
+          "$PACA" check
 
   bench-servers:
     name: Comparison servers build (ubuntu-latest)

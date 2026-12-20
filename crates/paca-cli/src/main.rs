@@ -15,8 +15,9 @@ const USAGE: &str = "\
 paca: native Rust web apps with Paca Engine
 
 usage:
-  paca init <dir> [--name <crate>] [--paca-path <path>]
-                         new app: src/main.rs, paca.toml, public/
+  paca init <dir> [--template site|ssr] [--name <crate>] [--paca-path <path>]
+                         new app; site: public/ HTML/CSS/JS + JSON API,
+                         ssr: MiniJinja pages from templates/
   paca dev               build, run and rebuild on change (src/, Cargo.toml,
                          paca.toml); files in public/ need no rebuild
   paca check             cargo check + validate paca.toml
