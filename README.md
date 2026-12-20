@@ -97,6 +97,31 @@ curl http://127.0.0.1:8080/users/7
   unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
+## The `paca` CLI (G3)
+
+```sh
+cargo install --path crates/paca-cli     # or: cargo run -p paca-cli -- <command>
+paca init mysite      # src/main.rs, paca.toml, public/ (HTML, CSS, JS)
+cd mysite
+paca dev              # build, run, rebuild on change; prints time to ready
+paca check            # cargo check + validate paca.toml
+paca build            # cargo build --release
+paca run              # cargo run --release
+```
+
+`paca dev` watches `src/`, `Cargo.toml`, `build.rs` and `paca.toml`.
+Files in `public/` are served from disk, so editing them needs no build. A
+build that fails leaves the previous server running. On Unix the old
+server gets SIGTERM (graceful drain) before the new one starts; on Windows
+it is stopped directly. Measured on the shared Linux dev VM (dev profile):
+a small Rust edit took 0.75 to 0.96 s from save to the first correct
+response. Not yet: browser live reload, a dev profile tuned for linking on
+Windows, an SSR template.
+
+The generated `Cargo.toml` takes Paca from this repository's `dev` branch
+(`--paca-path` points it at a local checkout instead) until the crates are
+published.
+
 ## Middleware and typed reads (G3)
 
 ```rust
@@ -163,13 +188,14 @@ pair that fails to load (half-written file, key that does not match) is
 logged and the previous certificate keeps serving. Write the files in place
 or by rename; a change is noticed by modification time and size.
 
-Not yet: ACME, HTTP/2 without TLS, CLI (G3).
+Not yet: ACME, HTTP/2 without TLS.
 
 ## Layout
 
 ```
 crates/paca-core   server, router, Context, Response, Error, TestClient
 crates/paca-sdk    the public crate, imported as `paca`
+crates/paca-cli    the `paca` command (init, dev, check, build, run)
 benchmarks/        Hyper / Axum / Paca comparison servers and load scripts
 doc/               provenance and dependency notes
 ```

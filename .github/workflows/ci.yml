@@ -60,6 +60,37 @@ jobs:
             echo "Paca must not depend on Axum/Tower (doc 03, G1)"; exit 1
           fi
 
+  scaffold:
+    name: paca init / check / build / run (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      - name: Scaffold, check, build and smoke-test a fresh app
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACA="$GITHUB_WORKSPACE/target/debug/paca"
+          SITE="$RUNNER_TEMP/site"
+          "$PACA" init "$SITE" --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
+          cd "$SITE"
+          "$PACA" check
+          "$PACA" build
+          ./target/release/site &
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          curl -sf http://127.0.0.1:8080/ | grep -q "<h1>Paca Engine</h1>"
+          curl -sf "http://127.0.0.1:8080/api/hello?name=CI" | grep -q "Hello, CI!"
+          curl -sf http://127.0.0.1:8080/static/style.css | grep -q "font-family"
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill %1; fi
+
   bench-servers:
     name: Comparison servers build (ubuntu-latest)
     runs-on: ubuntu-latest
