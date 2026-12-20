@@ -247,6 +247,7 @@ impl Server {
             draining: AtomicBool::new(false),
             stopping: stop_rx,
         });
+        LIVE_RELOAD.get_or_init(live_reload_snippet);
         let mut http1 = http1::Builder::new();
         http1
             .keep_alive(true)
@@ -395,6 +396,33 @@ struct Shared {
     stopping: tokio::sync::watch::Receiver<bool>,
 }
 
+/// Set by `paca dev` (PACA_DEV_RELOAD): a script added to HTML pages that
+/// reloads the browser after each rebuild. Process-wide like the variable,
+/// so request futures read it without capturing anything.
+static LIVE_RELOAD: std::sync::OnceLock<Option<bytes::Bytes>> = std::sync::OnceLock::new();
+
+/// The live-reload snippet for `PACA_DEV_RELOAD=http://127.0.0.1:<port>/`.
+/// Anything else is ignored, so the variable cannot inject arbitrary markup.
+fn live_reload_snippet() -> Option<bytes::Bytes> {
+    let snippet = reload_snippet_for(&std::env::var("PACA_DEV_RELOAD").ok()?)?;
+    tracing::info!("live reload on (paca dev)");
+    Some(snippet)
+}
+
+fn reload_snippet_for(value: &str) -> Option<bytes::Bytes> {
+    let addr: SocketAddr = value
+        .strip_prefix("http://")?
+        .trim_end_matches('/')
+        .parse()
+        .ok()?;
+    if !addr.ip().is_loopback() {
+        return None;
+    }
+    Some(bytes::Bytes::from(format!(
+        "<script>new EventSource(\"http://{addr}/\").onmessage=()=>location.reload()</script>"
+    )))
+}
+
 /// Built-in probe paths, answered for every host before routing.
 #[derive(Clone, Default)]
 struct Health {
@@ -533,7 +561,10 @@ impl Connection {
         service_fn(move |request: http::Request<Incoming>| {
             let (started, log) = shared.start(request, peer, secure);
             async move {
-                let response = finish(started).await;
+                let mut response = finish(started).await;
+                if let Some(Some(snippet)) = LIVE_RELOAD.get() {
+                    response.inject_html(snippet);
+                }
                 if let Some(log) = log {
                     log.emit(response.status_code());
                 }
@@ -744,4 +775,20 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     tracing::info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reload_snippet_only_for_loopback_addresses() {
+        let s = super::reload_snippet_for("http://127.0.0.1:4000/").unwrap();
+        assert!(
+            std::str::from_utf8(&s)
+                .unwrap()
+                .contains("\"http://127.0.0.1:4000/\"")
+        );
+        assert!(super::reload_snippet_for("http://10.0.0.1:4000/").is_none());
+        assert!(super::reload_snippet_for("http://127.0.0.1:4000/\"><img>").is_none());
+        assert!(super::reload_snippet_for("javascript:alert(1)").is_none());
+    }
 }

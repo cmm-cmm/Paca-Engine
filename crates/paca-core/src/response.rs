@@ -145,6 +145,36 @@ impl Response {
         *self.inner.body_mut() = body;
     }
 
+    /// Development only: adds `snippet` before `</body>` of an HTML page
+    /// held in memory (streamed bodies and other types are left alone) and
+    /// fixes Content-Length.
+    pub(crate) fn inject_html(&mut self, snippet: &[u8]) {
+        let is_html = self
+            .inner
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().starts_with("text/html"));
+        let Some(body) = self.inner.body().as_full().filter(|_| is_html) else {
+            return;
+        };
+        let at = body
+            .windows(7)
+            .rposition(|w| w.eq_ignore_ascii_case(b"</body>"))
+            .unwrap_or(body.len());
+        let mut out = Vec::with_capacity(body.len() + snippet.len());
+        out.extend_from_slice(&body[..at]);
+        out.extend_from_slice(snippet);
+        out.extend_from_slice(&body[at..]);
+        let length = out.len();
+        *self.inner.body_mut() = ResponseBody::full(Bytes::from(out));
+        let headers = self.inner.headers_mut();
+        if headers.contains_key(http::header::CONTENT_LENGTH) {
+            headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from(length));
+        }
+        headers.remove(http::header::ETAG);
+    }
+
     pub(crate) fn body_size_hint(&self) -> Option<u64> {
         self.inner.body().size_hint().exact()
     }
@@ -221,5 +251,36 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
             Ok(value) => value.into_response(),
             Err(error) => error.into_response(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Response;
+    use http_body::Body as _;
+
+    fn body(r: &Response) -> Vec<u8> {
+        r.inner
+            .body()
+            .as_full()
+            .map(|b| b.to_vec())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn inject_before_closing_body_and_fix_length() {
+        let mut r = Response::html("<html><BODY>hi</Body></html>").header("content-length", "28");
+        r.inject_html(b"<s>");
+        assert_eq!(body(&r), b"<html><BODY>hi<s></Body></html>");
+        assert_eq!(r.headers()["content-length"], "31");
+        assert_eq!(r.inner.body().size_hint().exact(), Some(31));
+
+        let mut plain = Response::text("</body>");
+        plain.inject_html(b"<s>");
+        assert_eq!(body(&plain), b"</body>", "only HTML pages");
+
+        let mut fragment = Response::html("<p>x</p>");
+        fragment.inject_html(b"<s>");
+        assert_eq!(body(&fragment), b"<p>x</p><s>");
     }
 }

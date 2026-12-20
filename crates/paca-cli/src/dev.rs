@@ -1,7 +1,9 @@
 //! `paca dev`: build, run, and on every change to the Rust sources or the
 //! config, rebuild and restart. A failed build leaves the last good server
-//! running. Files under `public/` (and anything else read at run time) are
-//! not watched: the running server picks them up from disk.
+//! running. Files under `public/` and `templates/` need no rebuild (the
+//! server reads them from disk); a change there, or a finished restart,
+//! reloads open browser tabs through a small event stream that the app adds
+//! to its HTML pages (PACA_DEV_RELOAD).
 
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -9,6 +11,8 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime};
 
 const WATCHED: &[&str] = &["src", "Cargo.toml", "build.rs", "paca.toml"];
+/// Read at run time: a change only reloads the browser.
+const ASSETS: &[&str] = &["public", "templates"];
 const POLL: Duration = Duration::from_millis(250);
 /// Changes closer together than this are one change (editors write twice).
 const SETTLE: Duration = Duration::from_millis(150);
@@ -21,7 +25,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("no Cargo.toml here; run paca dev in the app folder".to_owned());
     }
     let mut child: Option<Child> = None;
-    let mut seen = snapshot(Path::new("."));
+    let mut seen = snapshot(Path::new("."), WATCHED);
+    let reload = Reload::start()?;
     loop {
         let started = Instant::now();
         match crate::cargo::build_binary() {
@@ -29,10 +34,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 if let Some(old) = child.take() {
                     stop(old);
                 }
-                match start(&binary) {
+                match start(&binary, &reload.url) {
                     Ok(new) => {
                         child = Some(new);
-                        report_ready(started);
+                        if report_ready(started) {
+                            reload.broadcast();
+                        }
                     }
                     Err(error) => eprintln!("paca: {error}"),
                 }
@@ -42,12 +49,68 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             Err(error) => eprintln!("paca: {error}; waiting for a change"),
         }
-        seen = wait_for_change(seen, &mut child);
+        seen = wait_for_change(seen, &mut child, &reload);
     }
 }
 
+/// Browsers listening for reloads: a plain event stream on a loopback port.
+struct Reload {
+    url: String,
+    clients: std::sync::Arc<std::sync::Mutex<Vec<TcpStream>>>,
+}
+
+impl Reload {
+    fn start() -> Result<Self, String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("cannot open the live-reload port: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let clients = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let accepted = clients.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if let Some(stream) = answer(stream) {
+                    accepted.lock().unwrap().push(stream);
+                }
+            }
+        });
+        Ok(Self {
+            url: format!("http://{addr}/"),
+            clients,
+        })
+    }
+
+    fn broadcast(&self) {
+        use std::io::Write;
+        self.clients
+            .lock()
+            .unwrap()
+            .retain_mut(|c| c.write_all(b"data: reload\n\n").is_ok());
+    }
+}
+
+/// Reads the request head and answers with an open event stream.
+fn answer(mut stream: TcpStream) -> Option<TcpStream> {
+    use std::io::{BufRead, BufReader, Write};
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\naccess-control-allow-origin: *\r\n\r\n: connected\n\n",
+        )
+        .ok()?;
+    Some(stream)
+}
+
 /// Blocks until a watched file changes and stays unchanged for SETTLE.
-fn wait_for_change(seen: Snapshot, child: &mut Option<Child>) -> Snapshot {
+fn wait_for_change(seen: Snapshot, child: &mut Option<Child>, reload: &Reload) -> Snapshot {
+    let mut assets = snapshot(Path::new("."), ASSETS);
     loop {
         std::thread::sleep(POLL);
         if let Some(c) = child
@@ -56,12 +119,18 @@ fn wait_for_change(seen: Snapshot, child: &mut Option<Child>) -> Snapshot {
             eprintln!("paca: the app exited ({status}); waiting for a change");
             *child = None;
         }
-        let now = snapshot(Path::new("."));
+        let now_assets = snapshot(Path::new("."), ASSETS);
+        if now_assets != assets {
+            assets = now_assets;
+            println!("paca: page files changed, reloading browsers");
+            reload.broadcast();
+        }
+        let now = snapshot(Path::new("."), WATCHED);
         if now != seen {
             let mut settled = now;
             loop {
                 std::thread::sleep(SETTLE);
-                let again = snapshot(Path::new("."));
+                let again = snapshot(Path::new("."), WATCHED);
                 if again == settled {
                     println!("paca: change detected, rebuilding");
                     return settled;
@@ -75,9 +144,9 @@ fn wait_for_change(seen: Snapshot, child: &mut Option<Child>) -> Snapshot {
 /// Modification time and size of every watched file, sorted by path.
 type Snapshot = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
-fn snapshot(root: &Path) -> Snapshot {
+fn snapshot(root: &Path, entries: &[&str]) -> Snapshot {
     let mut out = Vec::new();
-    for entry in WATCHED {
+    for entry in entries {
         collect(&root.join(entry), &mut out);
     }
     out.sort();
@@ -99,11 +168,12 @@ fn collect(path: &Path, out: &mut Snapshot) {
     }
 }
 
-fn start(binary: &Path) -> Result<Child, String> {
+fn start(binary: &Path, reload_url: &str) -> Result<Child, String> {
     println!("$ {}", binary.display());
     Command::new(binary)
         // Apps may use it to reload templates on each request.
         .env("PACA_DEV", "1")
+        .env("PACA_DEV_RELOAD", reload_url)
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", binary.display()))
 }
@@ -131,7 +201,7 @@ fn stop(mut child: Child) {
 
 /// Waits until the configured address accepts connections, then prints how
 /// long the change took to become a running server.
-fn report_ready(started: Instant) {
+fn report_ready(started: Instant) -> bool {
     let addr = listen_addr();
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
@@ -140,11 +210,12 @@ fn report_ready(started: Instant) {
                 "paca: ready on http://{addr} ({} ms from change to first accept)",
                 started.elapsed().as_millis()
             );
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
     eprintln!("paca: the app is running but {addr} did not accept a connection within 15 s");
+    false
 }
 
 /// `[server] listen` from `paca.toml`, with wildcard addresses turned into
@@ -188,12 +259,12 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
         std::fs::create_dir_all(dir.join("public")).unwrap();
-        let first = snapshot(&dir);
+        let first = snapshot(&dir, WATCHED);
         assert_eq!(first.len(), 1);
         std::fs::write(dir.join("public/index.html"), "x").unwrap();
-        assert_eq!(snapshot(&dir), first, "public/ is not watched");
+        assert_eq!(snapshot(&dir, WATCHED), first, "public/ is not watched");
         std::fs::write(dir.join("src/lib.rs"), "").unwrap();
-        assert_ne!(snapshot(&dir), first);
+        assert_ne!(snapshot(&dir, WATCHED), first);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

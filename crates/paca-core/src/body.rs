@@ -142,6 +142,14 @@ impl ResponseBody {
         }
     }
 
+    /// The whole body when it is held in memory.
+    pub(crate) fn as_full(&self) -> Option<&Bytes> {
+        match &self.inner {
+            ResponseInner::Full(bytes) => bytes.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn full(bytes: Bytes) -> Self {
         Self {
             inner: ResponseInner::Full(Some(bytes)),

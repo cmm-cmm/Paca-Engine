@@ -118,8 +118,12 @@ it is stopped directly. Measured on the shared Linux dev VM (dev profile):
 a small Rust edit took 0.75 to 0.96 s from save to the first correct
 response. The `ssr` template reads `templates/` at run time; under
 `paca dev` (which sets `PACA_DEV=1`) it reloads them on every request, so a
-template edit showed up in 16 ms with no build. Not yet: browser live
-reload, a dev profile tuned for linking on Windows.
+template edit showed up in 16 ms with no build. Open browser tabs reload
+by themselves after each restart and after edits in `public/` or
+`templates/`: `paca dev` passes a loopback address in `PACA_DEV_RELOAD`,
+and the server then adds a small script to HTML pages it holds in memory
+(never outside `paca dev`). Not yet: a dev profile tuned for linking on
+Windows.
 
 `paca init` also writes a `Dockerfile` and a systemd unit
 (`deploy/app.service`); [doc/DEPLOY.md](doc/DEPLOY.md) covers Linux,
