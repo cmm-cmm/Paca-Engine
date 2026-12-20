@@ -137,6 +137,8 @@ containers, Windows, upgrades and rollback.
 Examples: `cargo run --example hello` (the ADR example), `realtime`
 (server-sent events with `paca::sse`, uploads streamed to disk with
 `body.chunk()`), `session` (form login, cookie session, middleware), and
+`browser` (one page that checks CSS, fetch, a form POST, SSE and a
+WebSocket; CI loads it in headless Chrome on Linux and Windows), and
 [examples/crud-postgres](examples/crud-postgres) (JSON CRUD on PostgreSQL
 with tokio-postgres; CI runs every route against a real database).
 

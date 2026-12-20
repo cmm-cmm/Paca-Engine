@@ -151,6 +151,43 @@ jobs:
           if (-not ((sc.exe query PacaDemo | Out-String) -match "STOPPED")) { throw "service did not stop" }
           sc.exe delete PacaDemo
 
+  browser:
+    name: Headless Chrome checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the browser example and the CLI
+        run: |
+          cargo build --locked --release --example browser --features ws
+          cargo build --locked -p paca-cli
+      - name: CSS, fetch, form POST, SSE and WebSocket in Chrome
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          PACA_LISTEN=127.0.0.1:18100 target/release/examples/browser &
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:18100/ >/dev/null && break; sleep 0.2; done
+          "$PY" tests/browser/check.py http://127.0.0.1:18100/ css=ok fetch=ok form=ok sse=ok ws=ok
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM browser.exe; else kill %1; fi
+      - name: A fresh paca init site in Chrome
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          SITE="$RUNNER_TEMP/site"
+          target/debug/paca init "$SITE" --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
+          cd "$SITE"
+          cargo build --release
+          ./target/release/site &
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 0.2; done
+          "$PY" "$GITHUB_WORKSPACE/tests/browser/check.py" http://127.0.0.1:8080/ "greeting=Hello, Paca!"
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM site.exe; else kill %1; fi
+
   dx:
     name: Dev loop timings (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
