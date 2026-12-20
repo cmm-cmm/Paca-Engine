@@ -49,7 +49,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         "-c -z -f"
     };
-    let mut tar = Command::new("tar");
+    let mut tar = Command::new(tar_program());
     tar.current_dir(&dist);
     tar.args(flags.split(' '));
     tar.args([archive.as_str(), stem.as_str()]);
@@ -60,6 +60,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     println!("packaged dist/{archive}");
     Ok(())
+}
+
+/// On Windows, the system's bsdtar (it writes zip); a GNU tar earlier on
+/// PATH, as in Git Bash, would write a tar file named `.zip`.
+fn tar_program() -> PathBuf {
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        let system = PathBuf::from(root).join("System32").join("tar.exe");
+        if system.exists() {
+            return system;
+        }
+    }
+    PathBuf::from("tar")
 }
 
 /// Package name and version from `cargo metadata`.

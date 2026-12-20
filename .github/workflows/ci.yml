@@ -93,8 +93,9 @@ jobs:
           # Release archive: unpack elsewhere and run from there.
           "$PACA" package
           mkdir -p "$RUNNER_TEMP/unpacked"
-          if [ "$RUNNER_OS" = "Windows" ]; then ARCHIVE=$(ls dist/*.zip); else ARCHIVE=$(ls dist/*.tar.gz); fi
-          tar -x -f "$ARCHIVE" -C "$RUNNER_TEMP/unpacked"
+          # Windows: the system's bsdtar reads zip; Git Bash's GNU tar does not.
+          if [ "$RUNNER_OS" = "Windows" ]; then ARCHIVE=$(ls dist/*.zip); TAR=/c/Windows/System32/tar.exe; else ARCHIVE=$(ls dist/*.tar.gz); TAR=tar; fi
+          "$TAR" -x -f "$ARCHIVE" -C "$RUNNER_TEMP/unpacked"
           cd "$RUNNER_TEMP/unpacked"/site-*
           ls
           ./site &
