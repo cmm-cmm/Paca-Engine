@@ -49,8 +49,10 @@ impl Response {
     /// `application/json`. A serialization failure gives 500 and a log line.
     #[cfg(feature = "json")]
     pub fn json<T: serde::Serialize + ?Sized>(value: &T) -> Self {
-        match serde_json::to_vec(value) {
-            Ok(body) => Self::with(Some(JSON), ResponseBody::full(Bytes::from(body))),
+        use bytes::BufMut;
+        let mut writer = bytes::BytesMut::with_capacity(128).writer();
+        match serde_json::to_writer(&mut writer, value) {
+            Ok(()) => Self::with(Some(JSON), ResponseBody::full(writer.into_inner().freeze())),
             Err(error) => crate::response::IntoResponse::into_response(
                 crate::Error::internal("JSON serialization failed").with_source(error),
             ),

@@ -166,3 +166,25 @@ fn config_rejects_unknown_keys() {
         .unwrap();
     assert!(err.to_string().contains("invalid configuration"), "{err}");
 }
+
+#[tokio::test]
+async fn request_ids_are_unique_and_nonzero() {
+    async fn id(ctx: Context) -> String {
+        ctx.request_id().to_string()
+    }
+    let (addr, stop, task) =
+        start(Server::bind("127.0.0.1:0").mount("x", App::new().get("/", id))).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..20 {
+        s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let r = read_response(&mut s, false).await;
+        let id: u64 = r.rsplit("\r\n\r\n").next().unwrap().parse().unwrap();
+        assert_ne!(id, 0);
+        assert!(seen.insert(id), "duplicate request id {id}");
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}

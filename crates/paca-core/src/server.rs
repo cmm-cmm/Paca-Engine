@@ -1,10 +1,10 @@
 //! Connection handling (ADR §8, steps 1–3): accept → HTTP/1.1 → site by Host.
 
 use crate::app::App;
-use crate::body::{Body, ResponseBody};
+use crate::body::Body;
 use crate::config::{self, Settings};
 use crate::context::{RequestInfo, request_host};
-use crate::dispatch::{Site, respond};
+use crate::dispatch::{Site, Started, finish, start};
 use crate::error::{Error, Result};
 use crate::response::Response;
 use http::StatusCode;
@@ -13,6 +13,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -129,7 +130,6 @@ impl Server {
             single: self.sites.len() == 1,
             sites: self.sites,
             settings,
-            next_id: AtomicU64::new(1),
         });
         let mut builder = http1::Builder::new();
         builder
@@ -151,10 +151,13 @@ impl Server {
                         }
                     };
                     let _ = stream.set_nodelay(true);
+                    // One Arc clone per connection. Routing runs synchronously in
+                    // the closure; the returned future owns what it needs, so
+                    // requests touch no shared reference count.
                     let shared = shared.clone();
                     let service = service_fn(move |request: http::Request<Incoming>| {
-                        let shared = shared.clone();
-                        async move { Ok::<_, Infallible>(shared.handle(request, peer).await) }
+                        let started = shared.start(request, peer);
+                        async move { Ok::<_, Infallible>(finish(started).await.into_http_response()) }
                     });
                     let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
                     tokio::spawn(async move {
@@ -199,7 +202,6 @@ struct Shared {
     sites: Vec<(String, Arc<dyn Site>)>,
     single: bool,
     settings: Settings,
-    next_id: AtomicU64,
 }
 
 impl Shared {
@@ -214,26 +216,39 @@ impl Shared {
             .map(|(_, s)| s)
     }
 
-    async fn handle(
-        &self,
-        request: http::Request<Incoming>,
-        peer: SocketAddr,
-    ) -> http::Response<ResponseBody> {
+    fn start(&self, request: http::Request<Incoming>, peer: SocketAddr) -> Started {
         let Some(site) = self.select(&request) else {
-            return Response::text("Misdirected Request\n")
-                .status(StatusCode::MISDIRECTED_REQUEST)
-                .into_http_response();
+            return Started::ready(
+                Response::text("Misdirected Request\n").status(StatusCode::MISDIRECTED_REQUEST),
+            );
         };
         let info = RequestInfo {
             peer: Some(peer),
             secure: false,
-            request_id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            request_id: next_request_id(),
             body_limit: self.settings.body_limit,
         };
-        respond(site.as_ref(), request.map(Body::incoming), info)
-            .await
-            .into_http_response()
+        start(site.as_ref(), request.map(Body::incoming), info)
     }
+}
+
+/// Unique within the process, not sequential: the high 24 bits name the
+/// worker thread, the low 40 count its requests. Avoids a counter shared by
+/// every core (a contended cache line at high request rates).
+fn next_request_id() -> u64 {
+    static THREADS: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static NEXT: Cell<u64> = const { Cell::new(0) };
+    }
+    NEXT.with(|next| {
+        let mut id = next.get();
+        if id == 0 {
+            id = THREADS.fetch_add(1, Ordering::Relaxed) << 40;
+        }
+        id += 1;
+        next.set(id);
+        id
+    })
 }
 
 async fn shutdown_signal() {

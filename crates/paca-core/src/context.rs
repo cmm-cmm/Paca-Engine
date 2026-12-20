@@ -131,7 +131,8 @@ impl<S> Context<S> {
         request_host(&self.parts.headers, &self.parts.uri)
     }
 
-    /// A number unique to this request within the server process.
+    /// A number unique to this request within the server process (not
+    /// sequential; 0 outside a server, as in `TestClient`).
     pub fn request_id(&self) -> u64 {
         self.info.request_id
     }

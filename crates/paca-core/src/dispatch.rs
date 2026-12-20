@@ -77,15 +77,35 @@ fn with_allow(mut response: Response, allow: &HeaderValue) -> Response {
     response
 }
 
-/// Runs one request through a site, catching handler panics (with
-/// `panic = "unwind"`) so other requests and connections are unaffected.
-pub(crate) async fn respond(
-    site: &dyn Site,
-    request: http::Request<Body>,
-    info: RequestInfo,
-) -> Response {
+/// A request after the synchronous part of dispatch: routing is done and
+/// the handler future, if any, owns everything it needs (no borrow of the
+/// server), so the per-request future needs no shared `Arc` clone.
+pub(crate) struct Started {
+    head: bool,
+    dispatched: Dispatched,
+}
+
+pub(crate) fn start(site: &dyn Site, request: http::Request<Body>, info: RequestInfo) -> Started {
     let head = request.method() == Method::HEAD;
-    let mut response = match site.dispatch(request, info) {
+    Started {
+        head,
+        dispatched: site.dispatch(request, info),
+    }
+}
+
+impl Started {
+    pub(crate) fn ready(response: Response) -> Self {
+        Self {
+            head: false,
+            dispatched: Dispatched::Ready(response),
+        }
+    }
+}
+
+/// Runs the handler, catching panics (with `panic = "unwind"`) so other
+/// requests and connections are unaffected, then applies HEAD rules.
+pub(crate) async fn finish(started: Started) -> Response {
+    let mut response = match started.dispatched {
         Dispatched::Ready(response) => response,
         Dispatched::Pending(future) => match AssertUnwindSafe(future).catch_unwind().await {
             Ok(response) => response,
@@ -101,7 +121,7 @@ pub(crate) async fn respond(
             }
         },
     };
-    if head {
+    if started.head {
         if !response.headers().contains_key(CONTENT_LENGTH)
             && let Some(length) = response.body_size_hint()
         {
@@ -112,4 +132,13 @@ pub(crate) async fn respond(
         response.replace_body(ResponseBody::empty());
     }
     response
+}
+
+/// `start` then `finish`, for callers that hold the site for the whole request.
+pub(crate) async fn respond(
+    site: &dyn Site,
+    request: http::Request<Body>,
+    info: RequestInfo,
+) -> Response {
+    finish(start(site, request, info)).await
 }
