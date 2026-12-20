@@ -20,6 +20,8 @@ mod router;
 mod server;
 mod static_files;
 mod test_client;
+#[cfg(feature = "tls")]
+mod tls;
 
 pub use app::App;
 pub use body::{Body, BoxError, ResponseBody};

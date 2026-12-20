@@ -3,6 +3,7 @@
 use crate::error::{Error, Result};
 use serde::Deserialize;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) const DEFAULT_BODY_LIMIT: usize = 1024 * 1024;
@@ -42,6 +43,22 @@ struct ServerSection {
     listen: String,
     graceful_shutdown_ms: Option<u64>,
     max_connections: Option<usize>,
+    tls: Option<TlsSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TlsSection {
+    cert: String,
+    key: String,
+}
+
+/// What `paca.toml` sets.
+pub(crate) struct Parsed {
+    pub listen: SocketAddr,
+    pub settings: Settings,
+    /// Certificate and key paths, resolved against the config file's folder.
+    pub tls: Option<(PathBuf, PathBuf)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -52,7 +69,7 @@ struct LimitsSection {
     request_timeout_ms: Option<u64>,
 }
 
-pub(crate) fn parse(text: &str) -> Result<(SocketAddr, Settings)> {
+pub(crate) fn parse(text: &str, base: Option<&Path>) -> Result<Parsed> {
     let file: File =
         toml::from_str(text).map_err(|e| Error::internal(format!("invalid configuration: {e}")))?;
     let listen = parse_listen(&file.server.listen)?;
@@ -87,7 +104,16 @@ pub(crate) fn parse(text: &str) -> Result<(SocketAddr, Settings)> {
         }
         settings.max_connections = n;
     }
-    Ok((listen, settings))
+    let resolve = |p: &str| match base {
+        Some(dir) if Path::new(p).is_relative() => dir.join(p),
+        _ => PathBuf::from(p),
+    };
+    let tls = file.server.tls.map(|t| (resolve(&t.cert), resolve(&t.key)));
+    Ok(Parsed {
+        listen,
+        settings,
+        tls,
+    })
 }
 
 pub(crate) fn parse_listen(text: &str) -> Result<SocketAddr> {

@@ -8,7 +8,8 @@ and everything builds into one native executable. No Axum, no Caddy, no
 separate app process (design "phương án C": the app is linked at build time
 and handles requests in the same process).
 
-> **Status: G1 prototype (0.0.1).** HTTP/1.1 only, no TLS yet. The API follows the ADR *Hợp đồng Core API* and may change while G1/G2
+> **Status: G1 done, G2 started (0.0.1).** HTTP/1.1; HTTPS and HTTP/2 behind
+> the `tls` feature. The API follows the ADR *Hợp đồng Core API* and may change while G1/G2
 > test it. Not for production.
 
 ## Hello
@@ -73,7 +74,29 @@ curl http://127.0.0.1:8080/users/7
   `request_timeout_ms`); unknown keys are errors.
 - `TestClient` runs requests in process without a socket.
 
-Not yet: TLS, HTTP/2, Range requests, middleware and extractors (G3), CLI (G3).
+## HTTPS and HTTP/2 (feature `tls`)
+
+```toml
+# Cargo.toml
+paca = { package = "paca-sdk", version = "0.0.1", features = ["tls"] }
+```
+
+```toml
+# paca.toml (paths relative to this file)
+[server]
+listen = "0.0.0.0:8443"
+[server.tls]
+cert = "cert.pem"   # PEM chain
+key = "key.pem"     # PEM private key
+```
+
+or `Server::bind(..).tls("cert.pem", "key.pem")`. rustls with the aws-lc-rs
+provider; ALPN offers `h2` then `http/1.1`. Building it needs CMake and a C
+compiler (aws-lc-rs). Certificates are operator-managed for now: no reload,
+no ACME yet.
+
+Not yet: certificate reload and SNI with several certificates, ACME, HTTP/2
+without TLS, Range requests, middleware and extractors (G3), CLI (G3).
 
 ## Layout
 

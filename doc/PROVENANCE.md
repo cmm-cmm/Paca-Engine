@@ -23,3 +23,8 @@ and keep the original copyright and MIT notice.
   and **matchit 0.8: MIT AND BSD-3-Clause** (part derived from httprouter).
   BSD-3-Clause allows this use but its notice must ship with binary releases;
   the G0/G5 license audit decides whether to keep matchit or write the router.
+- With the optional `tls` feature (checked 2026-12-20): rustls (Apache-2.0 OR
+  ISC OR MIT), tokio-rustls, rustls-webpki (ISC), untrusted (ISC), subtle
+  (BSD-3-Clause), aws-lc-rs (ISC AND (Apache-2.0 OR ISC)) and aws-lc-sys
+  (ISC, Apache-2.0, MIT, BSD-3-Clause, OpenSSL-derived notices). Binary
+  releases with TLS must ship these notices; the release audit lists them.

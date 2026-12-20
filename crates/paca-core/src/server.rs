@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::net::TcpListener;
@@ -29,6 +29,7 @@ use tokio::net::TcpListener;
 pub struct Server {
     listen: Option<SocketAddr>,
     settings: Settings,
+    tls: Option<(PathBuf, PathBuf)>,
     sites: Vec<(String, Arc<dyn Site>)>,
     errors: Vec<String>,
 }
@@ -50,15 +51,23 @@ impl Server {
         let text = std::fs::read_to_string(path).map_err(|e| {
             Error::internal(format!("cannot read {}", path.display())).with_source(e)
         })?;
-        Self::from_toml(&text)
+        let parsed = config::parse(&text, path.parent())?;
+        Ok(Self {
+            listen: Some(parsed.listen),
+            settings: parsed.settings,
+            tls: parsed.tls,
+            ..Self::empty()
+        })
     }
 
-    /// A server configured by `paca.toml` text.
+    /// A server configured by `paca.toml` text (relative paths are taken
+    /// from the current directory).
     pub fn from_toml(text: &str) -> Result<Self> {
-        let (listen, settings) = config::parse(text)?;
+        let parsed = config::parse(text, None)?;
         Ok(Self {
-            listen: Some(listen),
-            settings,
+            listen: Some(parsed.listen),
+            settings: parsed.settings,
+            tls: parsed.tls,
             ..Self::empty()
         })
     }
@@ -67,6 +76,7 @@ impl Server {
         Self {
             listen: None,
             settings: Settings::default(),
+            tls: None,
             sites: Vec::new(),
             errors: Vec::new(),
         }
@@ -89,6 +99,13 @@ impl Server {
     /// server stops accepting; new connections wait in the OS backlog.
     pub fn max_connections(mut self, connections: usize) -> Self {
         self.settings.max_connections = connections.max(1);
+        self
+    }
+
+    /// Serves HTTPS with this PEM certificate chain and private key; HTTP/2
+    /// and HTTP/1.1 are offered by ALPN. Needs the `tls` feature.
+    pub fn tls(mut self, cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> Self {
+        self.tls = Some((cert.into(), key.into()));
         self
     }
 
@@ -140,13 +157,16 @@ impl Server {
             self.check()?;
         }
         let settings = self.settings;
+        let tls = self.tls_acceptor()?;
+        #[cfg(not(feature = "tls"))]
+        let () = tls.unwrap_or(());
         let shared = Arc::new(Shared {
             single: self.sites.len() == 1,
             sites: self.sites,
             settings,
         });
-        let mut builder = http1::Builder::new();
-        builder
+        let mut http1 = http1::Builder::new();
+        http1
             .keep_alive(true)
             .timer(TokioTimer::new())
             .header_read_timeout(settings.header_read_timeout);
@@ -170,20 +190,22 @@ impl Server {
                         }
                     };
                     let _ = stream.set_nodelay(true);
-                    // One Arc clone per connection. Routing runs synchronously in
-                    // the closure; the returned future owns what it needs, so
-                    // requests touch no shared reference count.
-                    let shared = shared.clone();
-                    let service = service_fn(move |request: http::Request<Incoming>| {
-                        let started = shared.start(request, peer);
-                        async move { Ok::<_, Infallible>(finish(started).await.into_http_response()) }
-                    });
-                    let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
+                    let connection = Connection {
+                        shared: shared.clone(),
+                        peer,
+                        http1: http1.clone(),
+                        watcher: graceful.watcher(),
+                    };
+                    #[cfg(feature = "tls")]
+                    let tls = tls.clone();
                     tokio::spawn(async move {
                         let _slot = slot;
-                        if let Err(error) = connection.await {
-                            tracing::debug!(%error, %peer, "connection ended with an error");
+                        #[cfg(feature = "tls")]
+                        if let Some(acceptor) = tls {
+                            connection.serve_tls(stream, acceptor).await;
+                            return;
                         }
+                        connection.serve_plain(stream).await;
                     });
                 }
                 () = &mut shutdown => break,
@@ -197,6 +219,30 @@ impl Server {
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "tls")]
+    fn tls_acceptor(&self) -> Result<Option<tokio_rustls::TlsAcceptor>> {
+        let Some((cert, key)) = &self.tls else {
+            return Ok(None);
+        };
+        let files = crate::tls::TlsFiles {
+            cert: cert.clone(),
+            key: key.clone(),
+        };
+        crate::tls::acceptor(&files)
+            .map(Some)
+            .map_err(Error::internal)
+    }
+
+    #[cfg(not(feature = "tls"))]
+    fn tls_acceptor(&self) -> Result<Option<()>> {
+        if self.tls.is_some() {
+            return Err(Error::internal(
+                "TLS is configured but Paca was built without the `tls` feature",
+            ));
+        }
+        Ok(None)
     }
 
     fn check(&self) -> Result<()> {
@@ -236,7 +282,7 @@ impl Shared {
             .map(|(_, s)| s)
     }
 
-    fn start(&self, request: http::Request<Incoming>, peer: SocketAddr) -> Started {
+    fn start(&self, request: http::Request<Incoming>, peer: SocketAddr, secure: bool) -> Started {
         let Some(site) = self.select(&request) else {
             return Started::ready(
                 Response::text("Misdirected Request\n").status(StatusCode::MISDIRECTED_REQUEST),
@@ -244,12 +290,92 @@ impl Shared {
         };
         let info = RequestInfo {
             peer: Some(peer),
-            secure: false,
+            secure,
             request_id: next_request_id(),
             body_limit: self.settings.body_limit,
             deadline: Some(std::time::Instant::now() + self.settings.request_timeout),
         };
         start(site.as_ref(), request.map(Body::incoming), info)
+    }
+}
+
+/// One accepted connection and what serving it needs.
+struct Connection {
+    shared: Arc<Shared>,
+    peer: SocketAddr,
+    http1: http1::Builder,
+    watcher: hyper_util::server::graceful::Watcher,
+}
+
+impl Connection {
+    /// One Arc clone per connection. Routing runs synchronously in the
+    /// closure; the returned future owns what it needs, so requests touch no
+    /// shared reference count.
+    fn service(
+        &self,
+        secure: bool,
+    ) -> impl hyper::service::Service<
+        http::Request<Incoming>,
+        Response = http::Response<crate::body::ResponseBody>,
+        Error = Infallible,
+        Future = impl Future<
+            Output = std::result::Result<http::Response<crate::body::ResponseBody>, Infallible>,
+        > + Send
+                 + 'static,
+    > + Clone
+    + Send
+    + 'static {
+        let shared = self.shared.clone();
+        let peer = self.peer;
+        service_fn(move |request: http::Request<Incoming>| {
+            let started = shared.start(request, peer, secure);
+            async move { Ok::<_, Infallible>(finish(started).await.into_http_response()) }
+        })
+    }
+
+    async fn serve_plain(self, stream: tokio::net::TcpStream) {
+        let service = self.service(false);
+        let connection = self.http1.serve_connection(TokioIo::new(stream), service);
+        if let Err(error) = self.watcher.watch(connection).await {
+            tracing::debug!(%error, peer = %self.peer, "connection ended with an error");
+        }
+    }
+
+    #[cfg(feature = "tls")]
+    async fn serve_tls(self, stream: tokio::net::TcpStream, acceptor: tokio_rustls::TlsAcceptor) {
+        let handshake = tokio::time::timeout(
+            self.shared.settings.header_read_timeout,
+            acceptor.accept(stream),
+        );
+        let stream = match handshake.await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, peer = %self.peer, "TLS handshake failed");
+                return;
+            }
+            Err(_) => {
+                tracing::debug!(peer = %self.peer, "TLS handshake timed out");
+                return;
+            }
+        };
+        let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+        let service = self.service(true);
+        let io = TokioIo::new(stream);
+        let result = if h2 {
+            let mut builder =
+                hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new());
+            builder.timer(TokioTimer::new());
+            self.watcher
+                .watch(builder.serve_connection(io, service))
+                .await
+        } else {
+            self.watcher
+                .watch(self.http1.serve_connection(io, service))
+                .await
+        };
+        if let Err(error) = result {
+            tracing::debug!(%error, peer = %self.peer, "connection ended with an error");
+        }
     }
 }
 
