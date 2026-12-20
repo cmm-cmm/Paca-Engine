@@ -19,9 +19,12 @@ query = ["paca-core/query"]
 form = ["paca-core/form"]
 tls = ["paca-core/tls"]
 ws = ["paca-core/ws"]
+# paca::service::run: a Windows service on Windows, Server::run elsewhere.
+service = ["dep:paca-service"]
 
 [dependencies]
 paca-core = { path = "../paca-core", version = "0.0.1", default-features = false }
+paca-service = { path = "../paca-service", version = "0.0.1", optional = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

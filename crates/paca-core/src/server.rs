@@ -218,15 +218,31 @@ impl Server {
         runtime.block_on(self.run_async())
     }
 
+    /// Like [`Server::run`], but stops when `shutdown` completes instead of
+    /// on Ctrl+C or SIGTERM (a Windows service's Stop, a test, an admin
+    /// endpoint). Builds its own runtime.
+    pub fn run_until(self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
+        self.check()?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| Error::internal("cannot start the Tokio runtime").with_source(e))?;
+        runtime.block_on(self.listen_and_serve(shutdown))
+    }
+
     /// Like [`Server::run`], inside a runtime you manage.
     pub async fn run_async(self) -> Result<()> {
+        self.listen_and_serve(shutdown_signal()).await
+    }
+
+    async fn listen_and_serve(self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
         self.check()?;
         let addr = self.listen.expect("checked");
         let listener = TcpListener::bind(addr)
             .await
             .map_err(|e| Error::internal(format!("cannot listen on {addr}")).with_source(e))?;
         tracing::info!(%addr, "Paca Engine listening");
-        self.serve(listener, shutdown_signal()).await
+        self.serve(listener, shutdown).await
     }
 
     /// Serves on an existing listener until `shutdown` completes, then stops

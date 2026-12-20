@@ -98,10 +98,10 @@ pub fn files(
 ) -> Vec<(&'static str, String)> {
     let dependency = match paca_path {
         Some(path) => format!(
-            "paca = {{ package = \"paca-sdk\", path = {:?} }}",
+            "paca = {{ package = \"paca-sdk\", path = {:?}, features = [\"service\"] }}",
             path.display().to_string().replace('\\', "/")
         ),
-        None => "paca = { package = \"paca-sdk\", git = \"https://github.com/cmm-cmm/Paca-Engine\", branch = \"dev\" }"
+        None => "paca = { package = \"paca-sdk\", git = \"https://github.com/cmm-cmm/Paca-Engine\", branch = \"dev\", features = [\"service\"] }"
             .to_owned(),
     };
     let extra = match template {
@@ -121,15 +121,19 @@ pub fn files(
         (".dockerignore", "target\n".to_owned()),
         ("Dockerfile", DOCKERFILE.replace("{name}", name)),
         ("deploy/app.service", SERVICE.replace("{name}", name)),
+        (
+            "deploy/windows-service.ps1",
+            WINDOWS_SERVICE.replace("__APP_NAME__", name),
+        ),
     ];
     match template {
         Template::Site => files.extend([
-            ("src/main.rs", MAIN_RS.to_owned()),
+            ("src/main.rs", MAIN_RS.replace("__APP_NAME__", name)),
             ("public/index.html", INDEX_HTML.to_owned()),
             ("public/app.js", APP_JS.to_owned()),
         ]),
         Template::Ssr => files.extend([
-            ("src/main.rs", SSR_MAIN_RS.to_owned()),
+            ("src/main.rs", SSR_MAIN_RS.replace("__APP_NAME__", name)),
             ("templates/base.html", SSR_BASE.to_owned()),
             ("templates/index.html", SSR_INDEX.to_owned()),
         ]),
@@ -167,7 +171,10 @@ fn main() -> Result<()> {
         .get("/", index)
         .get("/api/hello", hello)
         .static_dir("/static", "public");
-    Server::from_config("paca.toml")?.mount("localhost", app).run()
+    let server = Server::from_config("paca.toml")?.mount("localhost", app);
+    // A Windows service when started by the Service Control Manager
+    // (deploy/windows-service.ps1), Server::run everywhere else.
+    paca::service::run("__APP_NAME__", server)
 }
 "#;
 
@@ -223,7 +230,10 @@ fn main() -> Result<()> {
     let app = App::with_state(state)
         .get("/", index)
         .static_dir("/static", "public");
-    Server::from_config("paca.toml")?.mount("localhost", app).run()
+    let server = Server::from_config("paca.toml")?.mount("localhost", app);
+    // A Windows service when started by the Service Control Manager
+    // (deploy/windows-service.ps1), Server::run everywhere else.
+    paca::service::run("__APP_NAME__", server)
 }
 "#;
 
@@ -306,6 +316,31 @@ PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
+"#;
+
+const WINDOWS_SERVICE: &str = r#"# Registers this app as a Windows service. Run once in an elevated
+# PowerShell, after copying the release build (__APP_NAME__.exe, paca.toml,
+# public/, templates/) into -Dir. The service runs as LocalService, a
+# low-privilege account, and restarts after a crash. -Remove unregisters it.
+param(
+    [string]$Dir = "C:\Services\__APP_NAME__",
+    [switch]$Remove
+)
+$ErrorActionPreference = "Stop"
+$name = "__APP_NAME__"
+if ($Remove) {
+    sc.exe stop $name | Out-Null
+    sc.exe delete $name
+    exit $LASTEXITCODE
+}
+$exe = Join-Path $Dir "$name.exe"
+if (-not (Test-Path $exe)) { throw "$exe not found; copy the release build first" }
+# LocalService only needs to read the app folder.
+icacls $Dir /grant "NT AUTHORITY\LocalService:(OI)(CI)RX" | Out-Null
+sc.exe create $name binPath= "`"$exe`"" start= auto obj= "NT AUTHORITY\LocalService" DisplayName= "$name (Paca Engine)"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+sc.exe failure $name reset= 86400 actions= restart/5000 | Out-Null
+sc.exe start $name
 "#;
 
 const PACA_TOML: &str = r#"[server]

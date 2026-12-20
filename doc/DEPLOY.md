@@ -79,15 +79,34 @@ and runs this image for a freshly generated app on every push.
 
 ## Windows
 
-The binary runs as a console program: `paca build`, copy the folder,
-start `<name>.exe`. Ctrl+C, Ctrl+Break, closing the console and system
-shutdown all drain connections. Paca does not register as a Windows
-service yet; until it does, run it under a service wrapper you already
-use, or as a Scheduled Task "at startup" under a dedicated low-privilege
-account. Ports below 1024 need no special rights on Windows.
+Apps made with `paca init` call `paca::service::run(name, server)` (SDK
+feature `service`): started by the Service Control Manager they run as the
+Windows service `name`, started from a console they run as a normal
+program, and on other systems it is `Server::run`. Stop and system
+shutdown drain connections like Ctrl+C. The service's working directory
+is the executable's folder, so `paca.toml`, `public/` and `templates/` sit
+next to the `.exe`.
+
+Register it once, in an elevated PowerShell (registering a service always
+needs an administrator; running it does not):
+
+```powershell
+paca build
+$dir = "C:\Services\<name>"
+New-Item -ItemType Directory -Force $dir
+Copy-Item target\release\<name>.exe, paca.toml $dir
+Copy-Item -Recurse public $dir            # and templates for the ssr template
+.\deploy\windows-service.ps1 -Dir $dir   # LocalService account, restart on crash
+.\deploy\windows-service.ps1 -Remove     # stop and unregister
+```
+
+The script grants the low-privilege LocalService account read access to
+that folder, registers the service with automatic start and restart after a
+crash, and starts it. Ports below 1024 need no special rights on Windows.
+CI installs a generated app this way on Windows, and checks that stopping
+the service lets a request in flight finish.
 
 ## Not done yet
 
 ACME certificates (operator-managed PEM files reload without restart,
-see the README), Windows service registration, zero-downtime socket
-hand-over, packaged installers.
+see the README), zero-downtime socket hand-over, MSI/deb/rpm packages.

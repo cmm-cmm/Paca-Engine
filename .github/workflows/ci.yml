@@ -93,6 +93,50 @@ jobs:
           "$PACA" init "$RUNNER_TEMP/ssr" --template ssr --paca-path "$GITHUB_WORKSPACE/crates/paca-sdk"
           cd "$RUNNER_TEMP/ssr"
           "$PACA" check
+      - name: Windows service from the generated script (install, serve, remove)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $site = Join-Path $env:RUNNER_TEMP "site"
+          $svc = Join-Path $env:RUNNER_TEMP "svc"
+          New-Item -ItemType Directory -Force $svc | Out-Null
+          Copy-Item "$site\target\release\site.exe", "$site\paca.toml" $svc
+          Copy-Item -Recurse "$site\public" $svc
+          & "$site\deploy\windows-service.ps1" -Dir $svc
+          $ready = $false
+          for ($i = 0; $i -lt 75; $i++) {
+            try { Invoke-WebRequest http://127.0.0.1:8080/readyz -UseBasicParsing | Out-Null; $ready = $true; break }
+            catch { Start-Sleep -Milliseconds 200 }
+          }
+          if (-not $ready) { sc.exe query site; throw "service never became ready" }
+          $page = (Invoke-WebRequest http://127.0.0.1:8080/ -UseBasicParsing).Content
+          if ($page -notmatch "<h1>Paca Engine</h1>") { throw "index page not served from the service folder" }
+          $api = (Invoke-WebRequest "http://127.0.0.1:8080/api/hello?name=svc" -UseBasicParsing).Content
+          if ($api -notmatch "Hello, svc!") { throw "API answered: $api" }
+          & "$site\deploy\windows-service.ps1" -Remove
+      - name: Windows service stop drains a request in flight
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p paca-service --example service-demo
+          $exe = "$env:GITHUB_WORKSPACE\target\release\examples\service-demo.exe"
+          sc.exe create PacaDemo binPath= "`"$exe`""
+          sc.exe start PacaDemo
+          for ($i = 0; $i -lt 75; $i++) {
+            try { Invoke-WebRequest http://127.0.0.1:18095/ -UseBasicParsing | Out-Null; break }
+            catch { Start-Sleep -Milliseconds 200 }
+          }
+          $job = Start-Job { (Invoke-WebRequest http://127.0.0.1:18095/slow -UseBasicParsing).Content }
+          Start-Sleep -Milliseconds 700
+          sc.exe stop PacaDemo
+          $out = Receive-Job -Wait -AutoRemoveJob $job
+          if ($out -ne "slow done") { throw "request in flight was cut: '$out'" }
+          for ($i = 0; $i -lt 50; $i++) {
+            if ((sc.exe query PacaDemo | Out-String) -match "STOPPED") { break }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not ((sc.exe query PacaDemo | Out-String) -match "STOPPED")) { throw "service did not stop" }
+          sc.exe delete PacaDemo
 
   dx:
     name: Dev loop timings (${{ matrix.os }})
