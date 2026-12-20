@@ -9,6 +9,8 @@ that shows the edit:
   static   public/index.html (served from disk, no build)
   template templates/index.html in the ssr app (no build)
   rust     a string in src/main.rs (incremental build + restart)
+  rust-medium  a string in a 300-route module (src/big.rs, about 2,400
+               lines of handlers) added to the same app
 Prints one JSON line per class with p50/p95/max in ms.
 """
 import json, os, re, signal, subprocess, sys, time, urllib.request
@@ -66,6 +68,33 @@ def edit(path, pattern, replacement):
         f.write(new)
     return t0
 
+MEDIUM_ROUTES = 300
+
+def write_medium(site):
+    """Adds src/big.rs with MEDIUM_ROUTES JSON handlers and mounts them."""
+    lines = ["use paca::{App, Context, Response, Result};", "",
+             "#[derive(serde::Deserialize)]", "struct Q {", "    n: Option<i64>,", "}", ""]
+    for i in range(MEDIUM_ROUTES):
+        lines += [
+            f"pub async fn h{i}(ctx: Context) -> Result<Response> {{",
+            "    let q: Q = ctx.query()?;",
+            f'    let tag = "m{i}-base";',
+            "    let n = q.n.unwrap_or(0);",
+            f"    Ok(Response::json(&paca::serde_json::json!({{ \"route\": {i}, \"n\": n * {i + 1}, \"tag\": tag }})))",
+            "}", ""]
+    lines.append("pub fn routes(app: App) -> App {")
+    lines.append("    app" + "".join(f'\n        .get("/big/{i}", h{i})' for i in range(MEDIUM_ROUTES)))
+    lines.append("}")
+    with open(os.path.join(site, "src", "big.rs"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    main = os.path.join(site, "src", "main.rs")
+    with open(main, encoding="utf-8") as f:
+        text = f.read()
+    text = text.replace('.static_dir("/static", "public");',
+                        '.static_dir("/static", "public");\n    let app = big::routes(app);', 1)
+    with open(main, "w", encoding="utf-8") as f:
+        f.write(text + "\nmod big;\n")
+
 def summary(name, samples):
     s = sorted(samples)
     pick = lambda q: s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
@@ -97,6 +126,15 @@ def main():
             times.append((time.monotonic() - t0) * 1000)
             time.sleep(0.3)  # let the watcher settle before the next edit
         results.append(summary("rust", times))
+        write_medium(site)
+        assert wait_for(base + "/big/0", "m0-base", timeout=600), tail(site)
+        times = []
+        for i in range(edits):
+            t0 = edit(os.path.join(site, "src", "big.rs"), r'"m0-[^"]*"', f'"m0-e{i}"')
+            assert wait_for(base + "/big/0", f"m0-e{i}", timeout=300), tail(site)
+            times.append((time.monotonic() - t0) * 1000)
+            time.sleep(0.3)
+        results.append(summary("rust-medium", times))
     finally:
         stop_dev(proc)
 

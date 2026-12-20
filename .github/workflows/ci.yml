@@ -203,7 +203,8 @@ jobs:
       - name: Build the paca CLI
         run: cargo build -p paca-cli --locked
       # Measures, does not gate: shared CI runners are noisy. Targets (doc 03
-      # G3): static <= 300 ms, template <= 500 ms, small Rust edit <= 5 s.
+      # G3): static <= 300 ms, template <= 500 ms, small Rust edit <= 5 s,
+      # medium (300-route module) <= 15 s.
       - name: 20 edits per class with paca dev
         shell: bash
         run: |
