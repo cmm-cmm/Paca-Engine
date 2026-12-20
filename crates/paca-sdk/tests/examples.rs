@@ -13,7 +13,9 @@ fn form_body(passphrase: &str) -> String {
 
 #[tokio::test]
 async fn login_session_and_logout() {
-    let c = TestClient::new(session::app());
+    // Generated per run, like the example does without PACA_DEMO_PASSPHRASE.
+    let passphrase = format!("t{}", std::process::id());
+    let c = TestClient::new(session::app(passphrase.clone()));
     let r = c.get("/account").send().await;
     assert_eq!(r.status(), 303, "protected page redirects to the form");
 
@@ -29,7 +31,7 @@ async fn login_session_and_logout() {
     let r = c
         .post("/login")
         .header("content-type", form)
-        .body(form_body(session::DEMO_PASSPHRASE))
+        .body(form_body(&passphrase))
         .send()
         .await;
     assert_eq!(r.status(), 303);

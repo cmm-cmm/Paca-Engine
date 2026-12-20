@@ -14,13 +14,12 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
 
-/// The example accepts any name with this demo passphrase. Not a secret;
-/// a real app checks a stored password hash instead.
-pub(crate) const DEMO_PASSPHRASE: &str = "paca";
-
-#[derive(Default)]
+/// Sessions in memory, plus the one passphrase this demo accepts for any
+/// name. It comes from PACA_DEMO_PASSPHRASE or is generated at start-up and
+/// printed; a real app checks a stored password hash per user instead.
 pub(crate) struct Sessions {
     by_token: Mutex<HashMap<String, String>>,
+    passphrase: String,
 }
 
 #[derive(Clone)]
@@ -64,7 +63,7 @@ struct Login {
 
 async fn login(mut ctx: Context<Sessions>) -> Result<Response> {
     let form: Login = ctx.form().await?;
-    if form.user.is_empty() || form.password != DEMO_PASSPHRASE {
+    if form.user.is_empty() || form.password != ctx.state().passphrase {
         return Ok(Response::text("wrong name or password\n").status(StatusCode::UNAUTHORIZED));
     }
     let token = new_token();
@@ -91,8 +90,12 @@ async fn logout(ctx: Context<Sessions>) -> Response {
     Response::redirect_see_other("/").header("set-cookie", "sid=; Max-Age=0; Path=/")
 }
 
-pub(crate) fn app() -> App<Sessions> {
-    App::with_state(Sessions::default())
+pub(crate) fn app(passphrase: String) -> App<Sessions> {
+    let sessions = Sessions {
+        by_token: Mutex::default(),
+        passphrase,
+    };
+    App::with_state(sessions)
         .get("/", home)
         .post("/login", login)
         .group("/account", |g| {
@@ -104,5 +107,12 @@ pub(crate) fn app() -> App<Sessions> {
 
 fn main() -> Result<()> {
     let listen = std::env::var("PACA_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
-    Server::bind(&listen).mount("localhost", app()).run()
+    let passphrase = std::env::var("PACA_DEMO_PASSPHRASE").unwrap_or_else(|_| {
+        let generated = new_token()[..12].to_owned();
+        println!("demo passphrase (any user name): {generated}");
+        generated
+    });
+    Server::bind(&listen)
+        .mount("localhost", app(passphrase))
+        .run()
 }
