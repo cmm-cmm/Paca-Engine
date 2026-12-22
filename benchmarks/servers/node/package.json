@@ -1,0 +1,10 @@
+{
+  "name": "paca-bench-fastify",
+  "private": true,
+  "license": "MIT",
+  "description": "Node.js + Fastify comparison server for the Paca Engine benchmarks",
+  "main": "server.js",
+  "dependencies": {
+    "fastify": "5.12.10"
+  }
+}

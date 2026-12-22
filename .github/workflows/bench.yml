@@ -1,0 +1,116 @@
+name: Bench
+
+# G4 exploration and regression tier (doc 05 §2). Shared GitHub runners are
+# noisy, so the RPS suite only reports; the gate is the instruction count per
+# request under callgrind, as a ratio against Axum on the same runner.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 19 * * *" # 02:00 Asia/Ho_Chi_Minh
+  push:
+    branches: [dev]
+    paths:
+      - "crates/**"
+      - "benchmarks/**"
+      - "Cargo.lock"
+      - ".github/workflows/bench.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  OHA_VERSION: 1.17.0
+
+jobs:
+  instructions:
+    name: Instructions per request, Paca vs Axum (gate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benchmarks/servers
+      - name: Cache oha
+        id: oha
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/oha
+          key: oha-${{ env.OHA_VERSION }}-${{ runner.os }}
+      - name: Install oha
+        if: steps.oha.outputs.cache-hit != 'true'
+        run: cargo install oha --version "$OHA_VERSION" --locked
+      - name: Install valgrind
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      - name: Build comparison servers
+        run: cargo build --release --manifest-path benchmarks/servers/Cargo.toml
+      - name: Compare with the recorded Paca/Axum ratios
+        run: |
+          B=benchmarks/servers/target/release
+          python3 -I benchmarks/instr_gate.py --paca $B/paca_baseline --axum $B/axum_baseline | tee -a "$GITHUB_STEP_SUMMARY"
+
+  suite:
+    name: Six-server suite (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benchmarks/servers
+      - name: Cache oha
+        id: oha
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/oha
+          key: oha-${{ env.OHA_VERSION }}-${{ runner.os }}
+      - name: Install oha
+        if: steps.oha.outputs.cache-hit != 'true'
+        run: cargo install oha --version "$OHA_VERSION" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Caddy (Ubuntu package) and stop its service
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq caddy
+          sudo systemctl stop caddy || true
+          caddy version
+      - name: Install Fastify
+        run: npm ci --no-audit --no-fund --ignore-scripts --prefix benchmarks/servers/node
+      - name: Build comparison servers
+        run: cargo build --release --manifest-path benchmarks/servers/Cargo.toml
+      - name: Closed loop, all cells, C1 and C32
+        run: |
+          B=benchmarks/servers/target/release
+          python3 -I benchmarks/baseline.py --hyper $B/hyper_baseline --axum $B/axum_baseline \
+            --paca $B/paca_baseline --actix $B/actix_baseline \
+            --fastify benchmarks/servers/node/server.js \
+            --axum-caddy benchmarks/servers/caddy/axum_caddy.sh \
+            --cells hello22,not_found,json,echo4k,hello22_close --conc 1,32 \
+            --runs 3 --seconds 3 --out closed.jsonl
+      - name: Open loop, same offered load (0.5x to 1.2x of Axum)
+        run: |
+          B=benchmarks/servers/target/release
+          python3 -I benchmarks/baseline.py --hyper $B/hyper_baseline --axum $B/axum_baseline \
+            --paca $B/paca_baseline --actix $B/actix_baseline \
+            --cells json,echo4k --conc 32 --offered 0.5,0.8,1.0,1.2 \
+            --runs 2 --seconds 3 --out open.jsonl
+      - name: Report
+        run: |
+          {
+            echo "## Closed loop (shared runner: exploration only)"
+            python3 -I benchmarks/report.py closed.jsonl
+            echo
+            echo "## Open loop"
+            python3 -I benchmarks/report.py open.jsonl
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ github.sha }}
+          path: "*.jsonl"

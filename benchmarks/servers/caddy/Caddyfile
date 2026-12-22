@@ -1,0 +1,10 @@
+# Axum + Caddy topology: client -> Caddy (port 8080) -> Axum (port 8081).
+# No TLS here (plain HTTP like the other cells); logging off, admin API off.
+{
+	admin off
+	auto_https off
+}
+
+http://127.0.0.1:8080 {
+	reverse_proxy 127.0.0.1:8081
+}

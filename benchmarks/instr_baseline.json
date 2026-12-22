@@ -1,0 +1,9 @@
+{
+  "note": "Paca/Axum instructions per request under callgrind, C32, 20000 requests; written by instr_gate.py --write",
+  "ratios": {
+    "hello22": 0.8221,
+    "not_found": 0.6928,
+    "json": 0.848,
+    "echo4k": 0.8806
+  }
+}

@@ -1,3 +1,4 @@
 /target
 /benchmarks/servers/target
 *.jsonl.tmp
+/benchmarks/servers/node/node_modules
