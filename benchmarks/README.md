@@ -47,8 +47,12 @@ the final runs belong on a separate generator machine.
 
 `instr_gate.py` runs `cg_per_request.sh` (callgrind) for Paca and Axum and
 compares the Paca/Axum instructions per request with `instr_baseline.json`;
-it fails on a growth of more than 5%. `--write` records new ratios after an
-intended change. The Bench workflow runs this gate on every push to `dev`
+it fails on a growth of more than 5%. The baseline is recorded on the
+GitHub `ubuntu-latest` runner, where the gate runs (two runs on different
+runner hardware agreed within 1.3%); ratios from another machine differ by
+a few percent, so do not record them from a dev VM. After an intended
+change, run the Bench workflow by hand with `record_baseline` ticked and
+copy the JSON from its summary, or use `--write` on such a runner. The Bench workflow runs this gate on every push to `dev`
 that touches the crates or benchmarks, plus the six-server suite as a
 report only.
 

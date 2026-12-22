@@ -1,9 +1,9 @@
 {
-  "note": "Paca/Axum instructions per request under callgrind, C32, 20000 requests; written by instr_gate.py --write",
+  "note": "Paca/Axum instructions per request under callgrind, C32, 20000 requests, on the GitHub ubuntu-latest runner (Bench runs on 1f06e2a and fa4d08c, Dec 22 2026; the higher ratio of the two per cell). Re-record on the runner with the Bench workflow's record_baseline input, or instr_gate.py --write.",
   "ratios": {
-    "hello22": 0.8221,
-    "not_found": 0.6928,
-    "json": 0.848,
-    "echo4k": 0.8806
+    "hello22": 0.866,
+    "not_found": 0.731,
+    "json": 0.885,
+    "echo4k": 0.924
   }
 }

@@ -9,6 +9,10 @@ on:
       soak_minutes:
         description: "Soak length in minutes (pushes run a 3-minute check)"
         default: "60"
+      record_baseline:
+        description: "Record the instruction ratios on this runner (printed in the summary) instead of gating"
+        type: boolean
+        default: false
   schedule:
     - cron: "0 19 * * *" # 02:00 Asia/Ho_Chi_Minh
   push:
@@ -51,10 +55,20 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
       - name: Build comparison servers
         run: cargo build --release --manifest-path benchmarks/servers/Cargo.toml
+      # shell: bash runs with -e -o pipefail, so the gate's exit status is not
+      # lost in the pipe to tee (it was before, and the job stayed green).
       - name: Compare with the recorded Paca/Axum ratios
+        shell: bash
         run: |
+          set -euo pipefail
           B=benchmarks/servers/target/release
-          python3 -I benchmarks/instr_gate.py --paca $B/paca_baseline --axum $B/axum_baseline | tee -a "$GITHUB_STEP_SUMMARY"
+          WRITE=()
+          if [ "${{ inputs.record_baseline || false }}" = "true" ]; then WRITE=(--write); fi
+          python3 -I benchmarks/instr_gate.py --paca $B/paca_baseline --axum $B/axum_baseline "${WRITE[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ ${#WRITE[@]} -gt 0 ]; then
+            { echo; echo '```json'; cat benchmarks/instr_baseline.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   suite:
     name: Six-server suite (report only)
