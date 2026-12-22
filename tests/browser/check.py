@@ -7,16 +7,12 @@ Runs Chrome with --dump-dom and a virtual time budget, so scripts, fetch,
 EventSource and WebSocket get to finish, then checks that each element id
 holds the expected text. Exits non-zero with the DOM on failure.
 """
-import os, re, shutil, subprocess, sys
+import re, shutil, subprocess, sys
 
 def chrome():
     for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
         path = shutil.which(name)
         if path:
-            return path
-    for path in (r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                 r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"):
-        if os.path.exists(path):
             return path
     sys.exit("no Chrome found")
 

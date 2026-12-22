@@ -323,8 +323,8 @@ fn abort_child() {
 }
 
 /// `abort` (or `panic = "abort"`) is not recoverable inside the process: the
-/// process must end so a supervisor (systemd `Restart=on-failure`, the
-/// Windows service recovery that `paca init` sets up) starts a fresh one.
+/// process must end so a supervisor (systemd `Restart=on-failure`, a
+/// container restart policy) starts a fresh one.
 #[test]
 fn abort_in_a_handler_ends_the_process() {
     let port_file = std::env::temp_dir().join(format!("paca-abort-{}.port", std::process::id()));

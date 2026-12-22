@@ -70,7 +70,7 @@ not publishable claims (doc 02 §4).
 1 MiB body, SSE, WebSocket echo, a 50 ms handler, 404 and a handler that
 panics. `soak.py` keeps a mixed open-loop workload on it in one-minute
 segments, plus SSE and WebSocket clients, slow-header clients and abandoned
-downloads, and samples memory, descriptors (handles on Windows) and threads
+downloads, and samples memory, descriptors and threads
 every 10 s:
 
 ```sh
@@ -82,6 +82,6 @@ python3 -I benchmarks/soak.py --server benchmarks/servers/target/release/paca_so
 It fails on a status a route should never give, SSE/WebSocket failures above
 0.5%, memory in the last quarter more than 10% + 8 MiB above the early steady
 state, descriptors or threads not back near the start after the idle wait,
-or a server that does not stop cleanly on SIGTERM / Ctrl+Break. The Bench
-workflow runs it for 60 minutes nightly on Linux and Windows (3 minutes on
+or a server that does not stop cleanly on SIGTERM. The Bench
+workflow runs it for 60 minutes nightly on Linux (3 minutes on
 pushes); the 24-hour run belongs on a dedicated machine (doc 05 §5).

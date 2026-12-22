@@ -27,20 +27,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut child: Option<Child> = None;
     let mut seen = snapshot(Path::new("."), WATCHED);
     let reload = Reload::start()?;
-    let mut generation = 0u32;
     loop {
         let started = Instant::now();
         match crate::cargo::build_binary(false) {
-            Ok(built) => {
-                generation += 1;
-                let binary = match run_copy(&built, generation) {
-                    Ok(path) => path,
-                    Err(error) => {
-                        eprintln!("paca: {error}");
-                        seen = wait_for_change(seen, &mut child, &reload);
-                        continue;
-                    }
-                };
+            Ok(binary) => {
                 if let Some(old) = child.take() {
                     stop(old);
                 }
@@ -61,26 +51,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         seen = wait_for_change(seen, &mut child, &reload);
     }
-}
-
-/// Windows locks a running executable, so Cargo could not replace it on the
-/// next build while the old server keeps serving. Run a copy instead,
-/// alternating two names so the copy in use is never the one overwritten.
-/// Elsewhere the built binary runs in place.
-fn run_copy(built: &Path, generation: u32) -> Result<PathBuf, String> {
-    if !cfg!(windows) {
-        return Ok(built.to_path_buf());
-    }
-    let dir = built
-        .parent()
-        .ok_or("cannot find the build folder")?
-        .join("paca-dev");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let stem = built.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
-    let copy = dir.join(format!("{stem}-{}.exe", generation % 2));
-    std::fs::copy(built, &copy)
-        .map_err(|e| format!("cannot copy the build to {}: {e}", copy.display()))?;
-    Ok(copy)
 }
 
 /// Browsers listening for reloads: a plain event stream on a loopback port.
@@ -213,8 +183,8 @@ fn start(binary: &Path, reload_url: &str) -> Result<Child, String> {
 
 /// Asks the app to shut down gracefully, so requests in flight finish, then
 /// kills it if it is still running after five seconds. Closing its stdin is
-/// the request on every OS (`PACA_DEV_STOP=stdin`, read by `Server::run`);
-/// Unix also gets SIGTERM, for apps that start the server another way.
+/// the request (`PACA_DEV_STOP=stdin`, read by `Server::run`); SIGTERM
+/// follows, for apps that start the server another way.
 /// If `paca dev` itself ends, the pipe closes and the app stops too.
 fn stop(mut child: Child) {
     drop(child.stdin.take());

@@ -65,8 +65,7 @@ curl http://127.0.0.1:8080/users/7
   route under a static prefix stops the server at start-up.
 - Handler panics become 500 without affecting other requests.
 - HTTP/1.1 keep-alive, header read timeout, graceful shutdown on Ctrl+C or
-  SIGTERM (Windows: Ctrl+C, Ctrl+Break, console close, system shutdown;
-  drain up to 30 s), several apps by `Host` (421 for others).
+  SIGTERM (drain up to 30 s), several apps by `Host` (421 for others).
 - Request deadline (default 30 s): past it the handler is dropped and the
   client gets 503; `ctx.deadline()` tells the handler. Connection limit
   (default 1024): at the limit the server stops accepting until one closes.
@@ -108,14 +107,14 @@ paca dev              # build, run, rebuild on change; prints time to ready
 paca check            # cargo check + validate paca.toml
 paca build            # cargo build --release
 paca run              # cargo run --release
-paca package          # dist/<name>-<version>-<os>-<arch>.tar.gz (.zip on Windows)
+paca package          # dist/<name>-<version>-<os>-<arch>.tar.gz
 ```
 
 `paca dev` watches `src/`, `Cargo.toml`, `build.rs` and `paca.toml`.
 Files in `public/` are served from disk, so editing them needs no build. A
-build that fails leaves the previous server running. On Unix the old
-server gets SIGTERM (graceful drain) before the new one starts; on Windows
-it is stopped directly. Measured on the shared Linux dev VM (dev profile):
+build that fails leaves the previous server running. The old server drains
+requests in flight (stdin closed, then SIGTERM) before the new one starts.
+Measured on the shared Linux dev VM (dev profile):
 a small Rust edit took 0.75 to 0.96 s from save to the first correct
 response. The `ssr` template reads `templates/` at run time; under
 `paca dev` (which sets `PACA_DEV=1`) it reloads them on every request, so a
@@ -123,22 +122,19 @@ template edit showed up in 16 ms with no build. Open browser tabs reload
 by themselves after each restart and after edits in `public/` or
 `templates/`: `paca dev` passes a loopback address in `PACA_DEV_RELOAD`,
 and the server then adds a small script to HTML pages it holds in memory
-(never outside `paca dev`). Not yet: a dev profile tuned for linking on
-Windows.
+(never outside `paca dev`).
 
-`paca init` also writes a `Dockerfile`, a systemd unit
-(`deploy/app.service`) and a Windows service script
-(`deploy/windows-service.ps1`; apps run as a service through
-`paca::service::run`, feature `service`). `paca package` puts the release
+`paca init` also writes a `Dockerfile` and a systemd unit
+(`deploy/app.service`). `paca package` puts the release
 binary with `paca.toml`, `public/`, `templates/` and `deploy/` in one
 archive; [doc/DEPLOY.md](doc/DEPLOY.md) covers Linux,
-containers, Windows, upgrades and rollback.
+containers, upgrades and rollback.
 
 Examples: `cargo run --example hello` (the ADR example), `realtime`
 (server-sent events with `paca::sse`, uploads streamed to disk with
 `body.chunk()`), `session` (form login, cookie session, middleware), and
 `browser` (one page that checks CSS, fetch, a form POST, SSE and a
-WebSocket; CI loads it in headless Chrome on Linux and Windows), and
+WebSocket; CI loads it in headless Chrome on Linux), and
 [examples/crud-postgres](examples/crud-postgres) (JSON CRUD on PostgreSQL
 with tokio-postgres; CI runs every route against a real database).
 

@@ -219,8 +219,7 @@ impl Server {
     }
 
     /// Like [`Server::run`], but stops when `shutdown` completes instead of
-    /// on Ctrl+C or SIGTERM (a Windows service's Stop, a test, an admin
-    /// endpoint). Builds its own runtime.
+    /// on Ctrl+C or SIGTERM (a test, an admin endpoint). Builds its own runtime.
     pub fn run_until(self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
         self.check()?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -835,21 +834,7 @@ async fn shutdown_signal() {
             Err(_) => std::future::pending::<()>().await,
         }
     };
-    #[cfg(windows)]
-    let terminate = async {
-        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
-        match (ctrl_break(), ctrl_close(), ctrl_shutdown()) {
-            (Ok(mut brk), Ok(mut close), Ok(mut shutdown)) => {
-                tokio::select! {
-                    _ = brk.recv() => {}
-                    _ = close.recv() => {}
-                    _ = shutdown.recv() => {}
-                }
-            }
-            _ => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
     tokio::select! {
         () = ctrl_c => {}
@@ -860,9 +845,8 @@ async fn shutdown_signal() {
 }
 
 /// Under `paca dev` (`PACA_DEV_STOP=stdin`) the dev loop asks for a graceful
-/// stop by closing the app's stdin. That works the same on every OS (no
-/// signals or console process groups on Windows) and also stops the app when
-/// `paca dev` itself ends. A plain thread, not `spawn_blocking`, so a read
+/// stop by closing the app's stdin. It also stops the app when `paca dev`
+/// itself ends, so no orphaned server keeps the port. A plain thread, not `spawn_blocking`, so a read
 /// that never returns cannot hold up runtime shutdown.
 async fn dev_stop() {
     if std::env::var_os("PACA_DEV_STOP").is_none_or(|v| v != "stdin") {

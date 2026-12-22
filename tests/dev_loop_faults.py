@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fault behaviour of `paca dev` (doc 05 §6-7), on Linux and Windows.
+"""Fault behaviour of `paca dev` (doc 05 §6-7), on Linux.
 
 usage: dev_loop_faults.py PACA_BIN PACA_SDK_PATH WORKDIR
 
@@ -87,8 +87,6 @@ def main():
 
     log = open(os.path.join(app, "dev.log"), "w")
     kw = {"cwd": app, "stdout": log, "stderr": subprocess.STDOUT}
-    if os.name == "nt":
-        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     dev = subprocess.Popen([paca, "dev"], **kw)
     try:
         assert wait_for("/api/hello?name=x", "Hello, x!", timeout=900), log_tail(app)
@@ -128,10 +126,7 @@ def main():
                log=log_tail(app)[-400:])
 
         # 3. paca dev killed hard: the app notices its stdin closed and stops.
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/PID", str(dev.pid)], capture_output=True)
-        else:
-            os.kill(dev.pid, signal.SIGKILL)
+        os.kill(dev.pid, signal.SIGKILL)
         dev.wait(30)
         end = time.monotonic() + 15
         while get("/api/hello?name=x")[0] is not None and time.monotonic() < end:
@@ -140,10 +135,7 @@ def main():
         report("app_stops_when_paca_dev_dies", status is None, still_answering=status)
     finally:
         if dev.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(dev.pid)], capture_output=True)
-            else:
-                dev.kill()
+            dev.kill()
             dev.wait(30)
 
 

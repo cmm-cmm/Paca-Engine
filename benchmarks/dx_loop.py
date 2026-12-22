@@ -48,17 +48,11 @@ def start_dev(paca, app, port):
         f.write(text)
     log = open(os.path.join(app, "dev.log"), "w")
     kw = {"cwd": app, "stdout": log, "stderr": subprocess.STDOUT}
-    if os.name == "nt":
-        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        kw["start_new_session"] = True
+    kw["start_new_session"] = True
     return subprocess.Popen([paca, "dev"], **kw)
 
 def stop_dev(proc):
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-    else:
-        os.killpg(proc.pid, signal.SIGTERM)
+    os.killpg(proc.pid, signal.SIGTERM)
     proc.wait(timeout=30)
 
 def edit(path, pattern, replacement):

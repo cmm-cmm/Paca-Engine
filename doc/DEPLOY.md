@@ -10,13 +10,13 @@ paths to your setup.
 ```sh
 paca build                       # = cargo build --release
 ls target/release/<name>         # the whole server
-paca package                     # dist/<name>-<version>-<os>-<arch>.tar.gz or .zip:
+paca package                     # dist/<name>-<version>-<os>-<arch>.tar.gz:   
                                  # binary + paca.toml, public/, templates/, deploy/
 ```
 
 Unpack the archive on the target machine and start the binary from that
 folder, or install it with the files in `deploy/` as below. CI packages a
-fresh app on Linux and Windows, unpacks it elsewhere and serves from there.
+fresh app on Linux, unpacks it elsewhere and serves from there.
 
 Build on the same OS family you deploy to (or cross-compile with Cargo's
 usual tools). On Linux the binary links glibc dynamically; build on a
@@ -82,37 +82,6 @@ The Dockerfile builds in `rust:1-bookworm`, then copies the binary,
 `templates/` into `debian:bookworm-slim`, running as a non-root user.
 `docker stop` sends SIGTERM, so connections drain the same way. CI builds
 and runs this image for a freshly generated app on every push.
-
-## Windows
-
-Apps made with `paca init` call `paca::service::run(name, || build)` (SDK
-feature `service`): started by the Service Control Manager they run as the
-Windows service `name`, started from a console they run as a normal
-program, and on other systems it is `Server::run`. Stop and system
-shutdown drain connections like Ctrl+C. A service starts in System32, so
-`run` first moves to the executable's folder and only then calls the
-closure that builds the server: `paca.toml`, `public/` and `templates/` sit
-next to the `.exe`. If building fails (say `paca.toml` is invalid), the
-service stops with exit code 1, which `sc.exe query <name>` shows.
-
-Register it once, in an elevated PowerShell (registering a service always
-needs an administrator; running it does not):
-
-```powershell
-paca build
-$dir = "C:\Services\<name>"
-New-Item -ItemType Directory -Force $dir
-Copy-Item target\release\<name>.exe, paca.toml $dir
-Copy-Item -Recurse public $dir            # and templates for the ssr template
-.\deploy\windows-service.ps1 -Dir $dir   # LocalService account, restart on crash
-.\deploy\windows-service.ps1 -Remove     # stop and unregister
-```
-
-The script grants the low-privilege LocalService account read access to
-that folder, registers the service with automatic start and restart after a
-crash, and starts it. Ports below 1024 need no special rights on Windows.
-CI installs a generated app this way on Windows, and checks that stopping
-the service lets a request in flight finish.
 
 ## Not done yet
 

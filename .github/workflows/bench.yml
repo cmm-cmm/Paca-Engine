@@ -126,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
     env:
       # A push runs a short check of the soak itself; nightly and manual runs
       # are the real 1-hour soak (doc 05 §5).
@@ -154,7 +154,6 @@ jobs:
         run: |
           PY=$(command -v python3 || command -v python)
           BIN=benchmarks/servers/target/release/paca_soak
-          [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
           "$PY" -I benchmarks/soak.py --server "$BIN" --minutes "$SOAK_MINUTES" \
             --out soak.jsonl --summary soak.md
       - name: Summary

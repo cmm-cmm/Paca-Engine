@@ -26,7 +26,7 @@ usage:
   paca run [-- args]     cargo run --release
   paca package           release build + paca.toml, public/, templates/,
                          deploy/ in dist/<name>-<version>-<os>-<arch>
-                         (.tar.gz, or .zip on Windows)
+                         (.tar.gz)
   paca help              this text
 ";
 

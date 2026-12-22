@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Soak run for Paca Engine (doc 05 §5), Linux and Windows.
+"""Soak run for Paca Engine (doc 05 §5), Linux.
 
   soak.py --server PACA_SOAK_BIN --minutes 60 [--oha oha] [--out soak.jsonl]
           [--scale 1.0]
@@ -12,9 +12,9 @@ given time, in one-minute segments:
   slow-header clients that never finish their request, and downloads the
   client abandons after 64 KiB.
 Every 10 s it samples the server's memory (RSS / working set), open file
-descriptors (handles on Windows) and threads. When the load stops it waits
+descriptors and threads. When the load stops it waits
 for idle connections to time out, samples again, and asks the server to
-stop (SIGTERM / Ctrl+Break).
+stop (SIGTERM).
 
 Fails (exit 1) on: a status a route should never give, SSE or WebSocket
 failures above 0.5%, memory in the last quarter more than 10% + 8 MiB above
@@ -25,7 +25,6 @@ cleanly. p99 per segment is reported, not gated (shared runners are noisy).
 import argparse, base64, json, os, signal, socket, statistics, subprocess, sys, tempfile, threading, time
 
 PORT = 8080
-WINDOWS = os.name == "nt"
 # path, method, qps, connections, statuses that route may answer
 STREAMS = [
     ("/json", "GET", 2000, 16, {200}),
@@ -40,16 +39,12 @@ STREAMS = [
 
 
 def pin(cmd, cpus):
-    if not WINDOWS and os.cpu_count() and os.cpu_count() >= 4:
+    if os.cpu_count() and os.cpu_count() >= 4:
         return ["taskset", "-c", cpus, *cmd]
     return cmd
 
 
 def sample(pid):
-    if WINDOWS:
-        ps = ("$p=Get-Process -Id %d; Write-Output \"$($p.WorkingSet64) $($p.HandleCount) $($p.Threads.Count)\"" % pid)
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout.split()
-        return {"rss_mib": round(int(out[0]) / 2**20, 1), "fds": int(out[1]), "threads": int(out[2])}
     status = open(f"/proc/{pid}/status").read()
     field = lambda name: int(next(l for l in status.splitlines() if l.startswith(name)).split()[1])
     return {"rss_mib": round(field("VmRSS:") / 1024, 1), "fds": len(os.listdir(f"/proc/{pid}/fd")),
@@ -205,8 +200,6 @@ def main():
 
     env = dict(os.environ, BASELINE_ADDR=f"127.0.0.1:{PORT}", SOAK_PUBLIC=public)
     kw = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if WINDOWS:
-        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     t_start = time.time()
     server = subprocess.Popen(pin([a.server], "0,1"), **kw)
     failures = []
@@ -283,10 +276,7 @@ def main():
         if end_sample["threads"] > start_sample["threads"] + 16:
             failures.append(f"threads {start_sample['threads']} at start, {end_sample['threads']} after idle")
     finally:
-        if WINDOWS:
-            server.send_signal(signal.CTRL_BREAK_EVENT)
-        else:
-            server.send_signal(signal.SIGTERM)
+        server.send_signal(signal.SIGTERM)
         try:
             code = server.wait(40)
             if code != 0: failures.append(f"server exited with {code} on stop")

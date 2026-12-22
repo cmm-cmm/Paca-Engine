@@ -1,6 +1,6 @@
 //! `paca package`: a release build plus everything the server reads at run
 //! time, in one archive per platform: `dist/<name>-<version>-<os>-<arch>`
-//! as `.tar.gz` (Linux, macOS) or `.zip` (Windows). Unpack, then start the
+//! as `.tar.gz`. Unpack, then start the
 //! binary or install the service files in `deploy/`.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +16,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let (name, version) = package_id()?;
     let built = crate::cargo::build_binary(true)?;
-    let exe = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let stem = format!(
         "{name}-{version}-{}-{}",
         std::env::consts::OS,
@@ -31,25 +30,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-    copy(&built, &staging.join(&exe))?;
+    copy(&built, &staging.join(&name))?;
     for item in RUNTIME_FILES {
         let path = Path::new(item);
         if path.exists() {
             copy(path, &staging.join(item))?;
         }
     }
-    let archive = if cfg!(windows) {
-        format!("{stem}.zip")
-    } else {
-        format!("{stem}.tar.gz")
-    };
-    // bsdtar on Windows 10+ writes zip with -a; GNU tar and bsdtar gzip with -z.
-    let flags = if cfg!(windows) {
-        "-a -c -f"
-    } else {
-        "-c -z -f"
-    };
-    let mut tar = Command::new(tar_program());
+    let archive = format!("{stem}.tar.gz");
+    let flags = "-c -z -f";
+    let mut tar = Command::new("tar");
     tar.current_dir(&dist);
     tar.args(flags.split(' '));
     tar.args([archive.as_str(), stem.as_str()]);
@@ -60,20 +50,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     println!("packaged dist/{archive}");
     Ok(())
-}
-
-/// On Windows, the system's bsdtar (it writes zip); a GNU tar earlier on
-/// PATH, as in Git Bash, would write a tar file named `.zip`.
-fn tar_program() -> PathBuf {
-    if cfg!(windows)
-        && let Some(root) = std::env::var_os("SystemRoot")
-    {
-        let system = PathBuf::from(root).join("System32").join("tar.exe");
-        if system.exists() {
-            return system;
-        }
-    }
-    PathBuf::from("tar")
 }
 
 /// Package name and version from `cargo metadata`.

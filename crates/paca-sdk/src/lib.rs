@@ -21,8 +21,3 @@
 #![forbid(unsafe_code)]
 
 pub use paca_core::*;
-
-/// Run as a Windows service on Windows, [`Server::run`] elsewhere
-/// (feature `service`).
-#[cfg(feature = "service")]
-pub use paca_service as service;

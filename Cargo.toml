@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/paca-core", "crates/paca-sdk", "crates/paca-cli", "crates/paca-service"]
+members = ["crates/paca-core", "crates/paca-sdk", "crates/paca-cli"]
 exclude = ["benchmarks/servers"]
 
 [workspace.package]
