@@ -45,3 +45,6 @@ tokio-tungstenite = { workspace = true, optional = true }
 toml.workspace = true
 tracing.workspace = true
 webpki = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true

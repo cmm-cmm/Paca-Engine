@@ -204,26 +204,30 @@ fn start(binary: &Path, reload_url: &str) -> Result<Child, String> {
         // Apps may use it to reload templates on each request.
         .env("PACA_DEV", "1")
         .env("PACA_DEV_RELOAD", reload_url)
+        // Closing the app's stdin asks Paca for a graceful stop (see `stop`).
+        .env("PACA_DEV_STOP", "stdin")
+        .stdin(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", binary.display()))
 }
 
-/// Asks the app to shut down gracefully (SIGTERM on Unix), then kills it
-/// if it is still running after five seconds. On Windows the process is
-/// stopped directly.
+/// Asks the app to shut down gracefully, so requests in flight finish, then
+/// kills it if it is still running after five seconds. Closing its stdin is
+/// the request on every OS (`PACA_DEV_STOP=stdin`, read by `Server::run`);
+/// Unix also gets SIGTERM, for apps that start the server another way.
+/// If `paca dev` itself ends, the pipe closes and the app stops too.
 fn stop(mut child: Child) {
+    drop(child.stdin.take());
     #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-TERM", &child.id().to_string()])
-            .status();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
     let _ = child.kill();
     let _ = child.wait();

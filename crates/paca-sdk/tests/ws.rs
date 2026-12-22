@@ -122,3 +122,31 @@ async fn plain_get_and_wrong_version_are_refused() {
         "{old}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn panic_in_a_socket_task_closes_only_that_socket() {
+    let app = App::new()
+        .websocket("/boom", |mut socket, _ctx: Context| async move {
+            let _ = socket.recv().await;
+            panic!("socket handler bug");
+        })
+        .get("/ok", |_c: Context| async { "ok" });
+    let (addr, _stop) = start(Server::bind("127.0.0.1:0").mount("x", app)).await;
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let request = format!("ws://{addr}/boom").into_client_request().unwrap();
+    let (mut ws, _) = tokio_tungstenite::client_async(request, tcp).await.unwrap();
+    ws.send(Message::text("trigger")).await.unwrap();
+    // The socket ends (close frame or plain EOF/reset), it does not hang.
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await;
+    assert!(
+        matches!(next, Ok(None | Some(Err(_)))),
+        "socket stayed open: {next:?}"
+    );
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    assert!(out.ends_with("\r\n\r\nok"), "{out}");
+}

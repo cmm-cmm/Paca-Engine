@@ -205,7 +205,7 @@ jobs:
         run: cargo build -p paca-cli --locked
       # Measures, does not gate: shared CI runners are noisy. Targets (doc 03
       # G3): static <= 300 ms, template <= 500 ms, small Rust edit <= 5 s,
-      # medium (300-route module) <= 15 s.
+      # medium (300-route module) <= 15 s; cold build is reported apart.
       - name: 20 edits per class with paca dev
         shell: bash
         run: |
@@ -214,6 +214,29 @@ jobs:
             "$GITHUB_WORKSPACE/crates/paca-sdk" "$RUNNER_TEMP/dx" 20 | tee dx.jsonl
           echo "### Dev loop (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' dx.jsonl >> "$GITHUB_STEP_SUMMARY"
+
+  dev-faults:
+    name: paca dev faults (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the paca CLI
+        run: cargo build -p paca-cli --locked
+      # Restart drains a request in flight, a failed build keeps the last good
+      # server, and the app stops when paca dev is killed (doc 05 §6-7).
+      - name: Restart, failed build and orphan checks
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" tests/dev_loop_faults.py "$GITHUB_WORKSPACE/target/debug/paca" \
+            "$GITHUB_WORKSPACE/crates/paca-sdk" "$RUNNER_TEMP/dev-faults"
 
   crud-postgres:
     name: CRUD example on PostgreSQL (ubuntu-latest)

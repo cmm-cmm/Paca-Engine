@@ -163,14 +163,7 @@ pub(crate) async fn serve(
     };
     if raw_rest.is_empty() {
         // `/assets` → `/assets/`; the prefix itself names the root directory.
-        let mut location = format!("{}/", mount.prefix);
-        if let Some(q) = query {
-            location.push('?');
-            location.push_str(&q);
-        }
-        return Response::empty()
-            .status(StatusCode::PERMANENT_REDIRECT)
-            .header(LOCATION, location);
+        return redirect(format!("{}/", mount.prefix), query.as_deref());
     }
     let wants_directory = decoded.ends_with('/');
     let mut path = mount.root.to_path_buf();
@@ -182,14 +175,7 @@ pub(crate) async fn serve(
     if metadata.is_dir() {
         if !wants_directory {
             // `/docs` → `/docs/`, so relative links inside index.html resolve.
-            let mut location = format!("{}{}/", mount.prefix, raw_rest);
-            if let Some(q) = query {
-                location.push('?');
-                location.push_str(&q);
-            }
-            return Response::empty()
-                .status(StatusCode::PERMANENT_REDIRECT)
-                .header(LOCATION, location);
+            return redirect(format!("{}{}/", mount.prefix, raw_rest), query.as_deref());
         }
         path.push("index.html");
     } else if wants_directory {
@@ -284,6 +270,34 @@ pub(crate) async fn serve(
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     response
+}
+
+/// Bytes a request target may carry (httparse accepts obs-text) but a
+/// header value may not; existing `%XX` escapes pass through unchanged.
+const NOT_IN_LOCATION: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'|')
+    .add(b'\\')
+    .add(b'^');
+
+/// 308 to the slash form of a directory. The path and query come from the
+/// request as sent, so anything outside visible ASCII is percent-encoded
+/// rather than turning the redirect into a 500.
+fn redirect(path: String, query: Option<&str>) -> Response {
+    let mut location = percent_encoding::utf8_percent_encode(&path, NOT_IN_LOCATION).to_string();
+    if let Some(q) = query {
+        location.push('?');
+        location.extend(percent_encoding::utf8_percent_encode(q, NOT_IN_LOCATION));
+    }
+    Response::empty()
+        .status(StatusCode::PERMANENT_REDIRECT)
+        .header(LOCATION, location)
 }
 
 fn header(value: String) -> HeaderValue {
@@ -479,5 +493,66 @@ impl HttpBody for FileBody {
 
     fn size_hint(&self) -> SizeHint {
         SizeHint::with_exact(self.remaining)
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    //! Property tests (doc 05 §6): path checks and Range parsing on any input.
+    use super::*;
+    use proptest::prelude::*;
+    use std::path::{Component, PathBuf};
+
+    fn hostile_path() -> impl Strategy<Value = String> {
+        let pieces = prop::sample::select(vec![
+            "..", ".", "/", "\\", ":", "\0", " ", "a", "b.txt", "con", "COM1", "nul.txt", "~",
+            ".git", "x.", "%", "é", "//",
+        ]);
+        prop::collection::vec(pieces, 0..12).prop_map(|v| v.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        #[test]
+        fn safe_segments_never_leave_the_root(path in prop_oneof![hostile_path(), any::<String>()]) {
+            if let Some(segments) = safe_segments(&path) {
+                let joined: PathBuf = segments.iter().collect();
+                for component in joined.components() {
+                    prop_assert!(matches!(component, Component::Normal(_)), "{path:?} -> {component:?}");
+                }
+                for segment in &segments {
+                    prop_assert!(!segment.is_empty() && !segment.starts_with('.'));
+                    prop_assert!(!segment.contains(['\\', ':', '\0', '/']));
+                    prop_assert!(!is_windows_device(segment));
+                }
+            }
+        }
+
+        #[test]
+        fn range_parts_stay_inside_the_file(spec in "[ -~]{0,40}", length in 0u64..1_000_000) {
+            let mut headers = HeaderMap::new();
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes={spec}")) {
+                headers.insert(RANGE, value);
+                if let Some(RangeRequest::Part(start, end)) = parse_range(&headers, length) {
+                    prop_assert!(start <= end && end < length, "{spec:?} len {length}: {start}-{end}");
+                }
+            }
+        }
+
+        #[test]
+        fn numeric_ranges_follow_the_rfc(a in 0u64..2_000, b in 0u64..2_000, length in 1u64..1_000) {
+            let mut headers = HeaderMap::new();
+            headers.insert(RANGE, HeaderValue::from_str(&format!("bytes={a}-{b}")).unwrap());
+            match parse_range(&headers, length) {
+                None => prop_assert!(b < a),
+                Some(RangeRequest::Unsatisfiable) => prop_assert!(a >= length),
+                Some(RangeRequest::Part(s, e)) => {
+                    prop_assert_eq!(s, a);
+                    prop_assert_eq!(e, b.min(length - 1));
+                }
+                Some(RangeRequest::Full) => prop_assert!(false, "Full from a valid range"),
+            }
+        }
     }
 }

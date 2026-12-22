@@ -338,3 +338,19 @@ async fn ranges_in_large_files_stream_the_right_slice() {
     );
     assert!(r.bytes().is_empty());
 }
+
+/// Found by the property test (G4): a query outside visible ASCII on a
+/// directory redirect used to make the Location header invalid and answer 500.
+#[tokio::test]
+async fn directory_redirect_percent_encodes_the_query() {
+    let s = site("redirect-query");
+    let c = client(&s.root);
+    let r = c.get("/assets/docs?q=é").send().await;
+    assert_eq!(
+        (r.status(), r.header("location")),
+        (
+            StatusCode::PERMANENT_REDIRECT,
+            Some("/assets/docs/?q=%C3%A9")
+        )
+    );
+}

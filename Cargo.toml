@@ -13,6 +13,7 @@ homepage = "https://konexforge.com"
 authors = ["KonexForge"]
 
 [workspace.dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 bytes = "1"
 form_urlencoded = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

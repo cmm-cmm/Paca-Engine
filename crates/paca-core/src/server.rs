@@ -854,8 +854,29 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
+        () = dev_stop() => {}
     }
     tracing::info!("shutdown signal received");
+}
+
+/// Under `paca dev` (`PACA_DEV_STOP=stdin`) the dev loop asks for a graceful
+/// stop by closing the app's stdin. That works the same on every OS (no
+/// signals or console process groups on Windows) and also stops the app when
+/// `paca dev` itself ends. A plain thread, not `spawn_blocking`, so a read
+/// that never returns cannot hold up runtime shutdown.
+async fn dev_stop() {
+    if std::env::var_os("PACA_DEV_STOP").is_none_or(|v| v != "stdin") {
+        return std::future::pending().await;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut sink = [0u8; 256];
+        let mut stdin = std::io::stdin();
+        while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
 }
 
 #[cfg(test)]

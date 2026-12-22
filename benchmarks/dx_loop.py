@@ -11,6 +11,9 @@ that shows the edit:
   rust     a string in src/main.rs (incremental build + restart)
   rust-medium  a string in a 300-route module (src/big.rs, about 2,400
                lines of handlers) added to the same app
+  cold     one sample per app: `paca dev` in a fresh scaffold (empty target
+           folder, so Paca and every dependency compile; the Cargo registry
+           cache may be warm) to the first correct response
 Prints one JSON line per class with p50/p95/max in ms.
 """
 import json, os, re, signal, subprocess, sys, time, urllib.request
@@ -109,10 +112,13 @@ def main():
 
     site = os.path.join(work, "site")
     subprocess.run([paca, "init", site, "--paca-path", sdk], check=True)
+    cold = []
+    t0 = time.monotonic()
     proc = start_dev(paca, site, 18080)
     try:
         base = "http://127.0.0.1:18080"
         assert wait_for(base + "/api/hello?name=x", "Hello, x!", timeout=900), tail(site)
+        cold.append((time.monotonic() - t0) * 1000)
         times = []
         for i in range(edits):
             t0 = edit(os.path.join(site, "public", "index.html"), r"<h1>[^<]*</h1>", f"<h1>static {i}</h1>")
@@ -140,10 +146,12 @@ def main():
 
     ssr = os.path.join(work, "ssr")
     subprocess.run([paca, "init", ssr, "--template", "ssr", "--paca-path", sdk], check=True)
+    t0 = time.monotonic()
     proc = start_dev(paca, ssr, 18081)
     try:
         base = "http://127.0.0.1:18081"
         assert wait_for(base + "/", "Hello, world!", timeout=900), tail(ssr)
+        cold.append((time.monotonic() - t0) * 1000)
         times = []
         for i in range(edits):
             t0 = edit(os.path.join(ssr, "templates", "index.html"), r"<h1>[^<]*</h1>", f"<h1>tpl {i}</h1>")
@@ -153,6 +161,7 @@ def main():
     finally:
         stop_dev(proc)
 
+    results.append(summary("cold", cold))
     for r in results:
         print(json.dumps(r))
 
