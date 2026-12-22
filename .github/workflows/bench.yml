@@ -5,6 +5,10 @@ name: Bench
 # request under callgrind, as a ratio against Axum on the same runner.
 on:
   workflow_dispatch:
+    inputs:
+      soak_minutes:
+        description: "Soak length in minutes (pushes run a 3-minute check)"
+        default: "60"
   schedule:
     - cron: "0 19 * * *" # 02:00 Asia/Ho_Chi_Minh
   push:
@@ -114,3 +118,53 @@ jobs:
         with:
           name: bench-${{ github.sha }}
           path: "*.jsonl"
+
+  soak:
+    name: Soak (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      # A push runs a short check of the soak itself; nightly and manual runs
+      # are the real 1-hour soak (doc 05 §5).
+      SOAK_MINUTES: ${{ github.event_name == 'push' && '3' || inputs.soak_minutes || '60' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benchmarks/servers
+      - name: Cache oha
+        id: oha
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/oha*
+          key: oha-${{ env.OHA_VERSION }}-${{ runner.os }}
+      - name: Install oha
+        if: steps.oha.outputs.cache-hit != 'true'
+        run: cargo install oha --version "${{ env.OHA_VERSION }}" --locked
+      - name: Build the soak server
+        run: cargo build --release --manifest-path benchmarks/servers/Cargo.toml --bin paca_soak
+      - name: Mixed workload for ${{ env.SOAK_MINUTES }} minutes
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          BIN=benchmarks/servers/target/release/paca_soak
+          [ "$RUNNER_OS" = "Windows" ] && BIN="$BIN.exe"
+          "$PY" -I benchmarks/soak.py --server "$BIN" --minutes "$SOAK_MINUTES" \
+            --out soak.jsonl --summary soak.md
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "## Soak ${{ matrix.os }}, $SOAK_MINUTES min" >> "$GITHUB_STEP_SUMMARY"
+          [ -f soak.md ] && cat soak.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-${{ matrix.os }}-${{ github.sha }}
+          path: soak.*
